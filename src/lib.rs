@@ -129,6 +129,23 @@ impl Tensor{
     pub fn div(&self, other: &Tensor) -> Result<Tensor, TensorError> {
         self.elementwise(other, |x, y| x/y)
     }
+
+    fn map_elements(&self, f: impl Fn(f32) -> f32) -> Tensor {
+        match &self.storage {
+            CpuStorage::F32(data) => {
+                let out = data.iter().map(|x: &f32| f(*x)).collect() ;
+                Tensor::from_vec(out, self.shape().dims())
+            }
+        }
+    } 
+
+    pub fn add_scalar(&self, scalar: f32) -> Tensor {
+        self.map_elements(|x| x + scalar)
+    }
+
+    pub fn mul_scalar(&self, scalar: f32) -> Tensor {
+        self.map_elements(|x| x * scalar)
+    }
  
 
 }
@@ -327,5 +344,31 @@ use super::*;
 
         // 原张量没有被修改
         assert_eq!(a.to_vec(), vec![1.0, 2.0, 3.0, 4.0]);
+    }
+
+        #[test]
+    fn tensor_sub_div() {
+        let a = Tensor::from_vec(vec![10.0, 20.0, 30.0], &[3]);
+        let b = Tensor::from_vec(vec![1.0, 2.0, 5.0], &[3]);
+
+        let c = a.sub(&b).unwrap();
+        assert_eq!(c.to_vec(), vec![9.0, 18.0, 25.0]);
+
+        let d = a.div(&b).unwrap();
+        assert_eq!(d.to_vec(), vec![10.0, 10.0, 6.0]);
+    }
+
+    #[test]
+    fn tensor_scalar_ops() {
+        let a = Tensor::from_vec(vec![1.0, 2.0, 3.0], &[3]);
+
+        let b = a.mul_scalar(2.0);
+        assert_eq!(b.to_vec(), vec![2.0, 4.0, 6.0]);
+
+        let c = a.add_scalar(10.0);
+        assert_eq!(c.to_vec(), vec![11.0, 12.0, 13.0]);
+
+        // 原张量不变
+        assert_eq!(a.to_vec(), vec![1.0, 2.0, 3.0]);
     }
 }
