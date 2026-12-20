@@ -26,7 +26,7 @@ pub enum Device {
 
 #[derive(Debug, Clone, PartialEq , Eq)]
 pub enum  TensorError {
-    ShapeMismatch {lhs: Shape, rhs: Shape},
+    BroadcastMismatch {lhs: Shape, rhs: Shape},
     DTypeMismatch {lhs: DType, rhs: DType},
     DeviceMismatch {lhs: Device, rhs: Device},
 }
@@ -97,20 +97,39 @@ impl Tensor{
             );
         }
 
-        if self.shape() != other.shape() {
-            return Err(TensorError::ShapeMismatch {
-                lhs: self.shape().clone(),
-                rhs: other.shape().clone(),
-            });
-        }
+        let out_shape = match self.shape().broadcast_shape(other.shape()) {
+            Some(shape) => shape,
+            None => {
+                return Err(TensorError::BroadcastMismatch {
+                     lhs: self.shape().clone(),
+                      rhs: other.shape().clone(), 
+                    });
+            }
+        };
 
         match (&self.storage, &other.storage) {
             (CpuStorage::F32(a), CpuStorage::F32(b)) => {
-                let mut data = Vec::with_capacity(a.len());
-                for (x, y) in a.iter().zip(b.iter())  {
-                    data.push(op(*x,*y));
+                let out_dims = out_shape.dims();
+                let out_strides = out_shape.strides();
+                let a_strides = self.layout.broadcast_strides(&out_shape);
+                let b_strides = other.layout.broadcast_strides(&out_shape);
+
+                let mut data = Vec::with_capacity(out_shape.elem_count());
+
+                for flat in 0..out_shape.elem_count() {
+                    let mut offset_a = self.layout.start_offset();
+                    let mut offset_b = other.layout.start_offset();
+
+                    for d in 0..out_shape.rank() {
+                        let coord = (flat / out_strides[d]) % out_dims[d];
+                        offset_a += coord * a_strides[d];
+                        offset_b += coord * b_strides[d];
+                    }
+
+                    data.push(op(a[offset_a], b[offset_b]));
                 }
-                Ok(Tensor::from_vec(data, self.shape().dims()))
+
+                Ok(Tensor::from_vec(data, out_dims))
             }
         }
     }
@@ -177,6 +196,39 @@ impl Shape {
         }
         strides
     }
+
+    pub fn broadcast_shape(&self, other: &Shape) -> Option<Shape> {
+        let rank = self.rank().max(other.rank());
+        let mut dims = Vec::with_capacity(rank);
+
+        for i in 0..rank {
+            let a = if i < rank - self.rank() { // i = 0 
+                1
+            } else {
+                self.0[i - (rank - self.rank())]
+            };
+
+            let b = if i < rank - other.rank() {
+                1
+            } else {
+                other.0[i - (rank - other.rank())]
+            };
+
+            let dim = if a == b {
+                a
+            } else if a == 1 {
+                b
+            } else if b == 1 {
+                a
+            } else {
+                return None;
+            };
+
+            dims.push(dim);
+        }
+
+        Some(Shape(dims))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -222,6 +274,20 @@ impl Layout {
         }
 
         Some(offset)
+     }
+
+     fn broadcast_strides(&self, target: &Shape) -> Vec<usize> {
+        let mut out = vec![0; target.rank()];
+        let offset = target.rank() - self.shape.rank();
+
+        for d in offset..target.rank() {
+            let i = d - offset;
+            if self.shape.dims()[i] != 1{
+                out[d] = self.strides[i];
+            }
+        }
+
+        out
      }
 }
 
@@ -315,23 +381,6 @@ use super::*;
         // 原张量没有被移动或修改
         assert_eq!(a.to_vec(), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
     }
-
-    #[test]
-    fn tensor_add_shape_error() {
-        let a = Tensor::from_vec(vec![1.0, 2.0], &[2]);
-        let b = Tensor::from_vec(vec![1.0, 2.0], &[1, 2]);
-
-        let err = a.add(&b).unwrap_err();
-
-        assert_eq!(
-            err,
-            TensorError::ShapeMismatch {
-                lhs: Shape::new(&[2]),
-                rhs: Shape::new(&[1, 2]),
-            }
-        );
-    }
-
     #[test]
     fn tensor_mul() {
         let a = Tensor::from_vec(vec![1.0, 2.0, 3.0, 4.0], &[2, 2]);
@@ -370,5 +419,48 @@ use super::*;
 
         // 原张量不变
         assert_eq!(a.to_vec(), vec![1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn shape_broadcast() {
+        let a = Shape::new(&[2, 3]);
+
+        let b = Shape::new(&[3]);
+        assert_eq!(a.broadcast_shape(&b), Some(Shape::new(&[2, 3])));
+
+        let c = Shape::new(&[1, 3]);
+        assert_eq!(a.broadcast_shape(&c), Some(Shape::new(&[2, 3])));
+
+        let d = Shape::new(&[2, 1]);
+        let e = Shape::new(&[1, 3]);
+        assert_eq!(d.broadcast_shape(&e), Some(Shape::new(&[2, 3])));
+
+        let f = Shape::new(&[2]);
+        assert!(a.broadcast_shape(&f).is_none());
+
+        let scalar = Shape::new(&[]);
+        assert_eq!(scalar.broadcast_shape(&a), Some(Shape::new(&[2, 3])));
+    }
+
+    #[test]
+    fn tensor_add_broadcast() {
+        let a: Tensor = Tensor::from_vec(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3]);
+        let b = Tensor::from_vec(vec![10.0, 20.0, 30.0], &[3]);
+
+        let c = a.add(&b).unwrap();
+        assert_eq!(c.shape().dims(), &[2, 3]);
+        assert_eq!(c.to_vec(), vec![11.0, 22.0, 33.0, 14.0, 25.0, 36.0]);
+
+        // 标量 [] 广播
+        let scalar = Tensor::from_vec(vec![2.0], &[]);
+        let d = a.mul(&scalar).unwrap();
+        assert_eq!(d.to_vec(), vec![2.0, 4.0, 6.0, 8.0, 10.0, 12.0]);
+
+        // [2] + [1,2] -> [1,2]
+        let row = Tensor::from_vec(vec![10.0, 20.0], &[2]);
+        let matrix = Tensor::from_vec(vec![1.0, 2.0], &[1, 2]);
+        let e = row.add(&matrix).unwrap();
+        assert_eq!(e.shape().dims(), &[1, 2]);
+        assert_eq!(e.to_vec(), vec![11.0, 22.0]);
     }
 }
