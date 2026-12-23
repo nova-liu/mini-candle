@@ -1,0 +1,738 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>mini-candle: line-by-line method animations</title>
+<style>
+  body{font-family:-apple-system,"PingFang SC",sans-serif;background:#12151c;color:#e6e6e6;margin:0 auto;padding:20px;max-width:1100px}
+  h1{font-size:20px} h2{font-size:17px;margin:0 0 8px}
+  .tabs button{background:#222836;color:#ccc;border:0;padding:7px 12px;margin:0 6px 6px 0;border-radius:6px;cursor:pointer}
+  .tabs button.on{background:#3b6cff;color:#fff}
+  .card{background:#1b2030;border-radius:10px;padding:14px;margin-top:10px}
+  .ctrl{margin:8px 0}.ctrl button{background:#3b6cff;color:#fff;border:0;padding:6px 14px;border-radius:6px;cursor:pointer;margin-right:6px}
+  .ctrl button.g{background:#2b3248}
+  .grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:14px}
+  .code{background:#0e1118;border-radius:8px;padding:6px 0;font-family:ui-monospace,Menlo,monospace;font-size:12.5px;line-height:1.55;overflow:auto}
+  .ln{display:block;white-space:pre;padding:0 10px;border-left:4px solid transparent}
+  .ln i{color:#566;font-style:normal;display:inline-block;width:26px;user-select:none}
+  .ln.on{background:#2a3558;border-left-color:#ff9f1c;color:#fff}
+  .row{display:flex;flex-wrap:wrap;gap:3px;margin:6px 0;align-items:center}
+  .cell{min-width:32px;height:32px;padding:0 3px;display:flex;align-items:center;justify-content:center;background:#262d42;border-radius:5px;font-size:12px;font-family:ui-monospace,Menlo,monospace;transition:all .25s}
+  .cell.hi{background:#ff9f1c;color:#000;transform:scale(1.12)}
+  .cell.hi2{background:#2ec4b6;color:#000;transform:scale(1.12)}
+  .cell.hi3{background:#e84a5f;color:#fff;transform:scale(1.12)}
+  .lbl{font-size:12px;color:#8b93a8;margin-right:6px;min-width:84px}
+  .note{background:#0e1118;border-left:4px solid #3b6cff;padding:8px 12px;margin:8px 0;border-radius:4px;line-height:1.65;font-size:14px}
+  .vars{background:#0e1118;border-radius:6px;padding:6px 10px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px;line-height:1.6;margin:8px 0}
+  .a{color:#ff9f1c}.b{color:#2ec4b6}.r{color:#e84a5f}
+  table{border-collapse:collapse;margin:6px 0}td,th{border:1px solid #333b52;padding:3px 8px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
+  @media(max-width:800px){.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<h1>mini-candle: line-by-line execution of whole methods (orange highlight = line being executed)</h1>
+<div class="tabs" id="tabs"></div>
+<div id="view"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const range = n => [...Array(n).keys()];
+const cells = (arr, cls = {}, label = '') =>
+  `<div class="row"><span class="lbl">${label}</span>` +
+  arr.map((v, i) => `<div class="cell ${cls[i] || ''}">${v}</div>`).join('') + `</div>`;
+const vars = o => `<div class="vars">${Object.entries(o).map(([k, v]) => `${k} = <b>${v}</b>`).join('<br>')}</div>`;
+
+/* ================= 1. Shape::strides ================= */
+const D1 = { name: '1. Shape::strides', code: [
+'pub fn strides(&self) -> Vec<usize> {',
+'    let mut strides = vec![1; self.rank()];',
+'    for i in (1..self.rank()).rev() {',
+'        strides[i - 1] = strides[i] * self.0[i]',
+'    }',
+'    strides',
+'}'], steps: [] };
+{
+  const dims = [2, 3, 4];
+  const viz = (s, marks, note) =>
+    `<div class="note">Example: shape = [2, 3, 4], 24 elements stored in one flat row of memory.</div>` +
+    vars({ 'self.0': '[2,3,4]', strides: `[${s}]` }) +
+    cells(range(24), marks, 'storage') +
+    `<div class="note">${note}</div>`;
+  D1.steps = [
+    { lines: [2], viz: viz([1, 1, 1], { 0: 'hi3' }, '<code>vec![1; rank]</code>creates three 1s. Neighbouring elements of the last axis sit next to each other, so the last stride is always 1 (it is already final). The red cell is element [0,0,0].') },
+    { lines: [3, 4], viz: viz([1, 4, 1], { 0: 'hi3', 4: 'hi' }, 'i=2: <code>strides[1] = strides[2] × dims[2] = 1 × 4 = 4</code>.<br>One step along axis 1 = skip all elements of the axes after it = 4. Orange is [0,1,0], offset 4.') },
+    { lines: [3, 4], viz: viz([12, 4, 1], { 0: 'hi3', 4: 'hi', 12: 'hi2' }, 'i=1: <code>strides[0] = strides[1] × dims[1] = 4 × 3 = 12</code>. Teal is [1,0,0], offset 12.') },
+    { lines: [3], viz: viz([12, 4, 1], { 0: 'hi3', 4: 'hi', 12: 'hi2' }, '<code>(1..3).rev()</code> only yields 2 and 1, so the loop ends here.') },
+    { lines: [6], viz: viz([12, 4, 1], { 0: 'hi3', 4: 'hi', 12: 'hi2' }, 'The last line has no semicolon, so it is an expression and becomes the return value: <b>[12, 4, 1]</b>.') },
+  ];
+}
+
+/* ================= 2. Layout::index_to_offset ================= */
+const D2 = { name: '2. Layout::index_to_offset', code: [
+'pub fn index_to_offset(&self, index: &[usize]) -> Option<usize> {',
+'    if index.len() != self.shape.rank() {',
+'        return None;',
+'    }',
+'',
+'    let dims = self.shape.dims();',
+'    let mut offset = self.offset;',
+'',
+'    for dim in 0..index.len() {',
+'        let i = index[dim];',
+'        if i >= dims[dim] {',
+'            return None;',
+'        }',
+'',
+'        offset += i * self.strides[dim];',
+'    }',
+'',
+'    Some(offset)',
+'}'], steps: [] };
+{
+  const v = (o, mark, note, extra = {}) =>
+    `<div class="note">shape=[2,3,4], strides=[12,4,1], self.offset=0. Calling <code>index_to_offset(&amp;[1,2,3])</code></div>` +
+    vars(Object.assign({ index: '[1,2,3]', dims: '[2,3,4]' }, o, extra)) +
+    cells(range(24), mark === null ? {} : { [mark]: 'hi' }, 'storage') +
+    `<div class="note">${note}</div>`;
+  D2.steps = [
+    { lines: [2], viz: v({}, null, 'Check that index.len() (3) equals rank (3). They match, so the if is skipped. Passing [1,2] would <code>return None</code>.') },
+    { lines: [6, 7], viz: v({ offset: 0 }, 0, 'Take dims; offset starts from the layout\'s start offset 0 (it may be non-zero once slicing exists).') },
+    { lines: [9, 10, 11, 15], viz: v({ offset: 12, dim: 0, i: 1 }, 12, 'dim=0: i=1, 1 &lt; 2 passes the bounds check; <code>offset += 1 × 12 → 12</code>.') },
+    { lines: [9, 10, 11, 15], viz: v({ offset: 20, dim: 1, i: 2 }, 20, 'dim=1: i=2, 2 &lt; 3 passes; <code>offset += 2 × 4 → 20</code>.') },
+    { lines: [9, 10, 11, 15], viz: v({ offset: 23, dim: 2, i: 3 }, 23, 'dim=2: i=3, 3 &lt; 4 passes; <code>offset += 3 × 1 → 23</code>.') },
+    { lines: [18], viz: v({ offset: 23 }, 23, 'Returns <b>Some(23)</b>.') },
+    { lines: [9, 10, 11, 12], viz: `<div class="note">Counter-example: <code>index_to_offset(&amp;[2,0,0])</code></div>` + vars({ dim: 0, i: 2, 'dims[0]': 2 }) +
+        cells(range(24), {}, 'storage') + `<div class="note">dim=0: i=2, <code>2 &gt;= 2</code> is out of bounds, so it <b>returns None</b> right away (that is why <code>get</code> returns None instead of panicking).</div>` },
+  ];
+}
+
+/* ================= 3. Shape::broadcast_shape ================= */
+const D3 = { name: '3. Shape::broadcast_shape', code: [
+'pub fn broadcast_shape(&self, other: &Shape) -> Option<Shape> {',
+'    let rank = self.rank().max(other.rank());',
+'    let mut dims = Vec::with_capacity(rank);',
+'',
+'    for i in 0..rank {',
+'        let a = if i < rank - self.rank() {',
+'            1',
+'        } else {',
+'            self.0[i - (rank - self.rank())]',
+'        };',
+'',
+'        let b = if i < rank - other.rank() {',
+'            1',
+'        } else {',
+'            other.0[i - (rank - other.rank())]',
+'        };',
+'',
+'        let dim = if a == b {',
+'            a',
+'        } else if a == 1 {',
+'            b',
+'        } else if b == 1 {',
+'            a',
+'        } else {',
+'            return None;',
+'        };',
+'',
+'        dims.push(dim);',
+'    }',
+'',
+'    Some(Shape(dims))',
+'}'], steps: [] };
+{
+  const hdr = `<div class="note">self=[3,1](<span class="a">a</span>), other=[2,3,4](<span class="b">b</span>)</div>`;
+  const row = (i, a, b, how, d, rule) => `<tr><td>${i}</td><td class="a">${a}</td><td class="b">${b}</td><td>${d ?? ''}</td></tr>`;
+  const tbl = rows => `<table><tr><th>i</th><th>a</th><th>b</th><th>dim</th></tr>${rows}</table>`;
+  const mk = (rows, vs, note) => hdr + vars(vs) + tbl(rows) + `<div class="note">${note}</div>`;
+  D3.steps = [
+    { lines: [2, 3], viz: mk('', { rank: 'max(2,3) = 3', dims: '[]' }, 'The result rank is the larger rank, 3, and we reserve capacity. The shorter shape is padded with 1s on the left: self is treated as [1,3,1].') },
+    { lines: [5, 6, 7, 12, 15, 18, 20, 21, 28], viz: mk(row(0, 1, 2, '', 2), { i: 0, a: '1(i&lt;3-2=1, padded)', b: 'other.0[0-0] = 2', dim: '2' }, 'i=0: self has only 2 dims, i=0 &lt; 1, so this axis was padded and a=1. b is other.0[0]=2. a≠b and a==1 → dim = b = 2.'), },
+    { lines: [5, 6, 9, 12, 15, 18, 19, 28], viz: mk(row(0, 1, 2, '', 2) + row(1, 3, 3, '', 3), { i: 1, a: 'self.0[1-(3-2)] = self.0[0] = 3', b: 'other.0[1] = 3', dim: '3' }, 'i=1: after right alignment self.0[0]=3 meets other.0[1]=3. a==b → dim=3.') },
+    { lines: [5, 6, 9, 12, 15, 18, 20, 21, 28], viz: mk(row(0, 1, 2, '', 2) + row(1, 3, 3, '', 3) + row(2, 1, 4, '', 4), { i: 2, a: 'self.0[2-1] = self.0[1] = 1', b: 'other.0[2] = 4', dim: '4' }, 'i=2: a=1, b=4, a==1 → dim=4. This is the axis that gets broadcast.') },
+    { lines: [31], viz: mk(row(0, 1, 2, '', 2) + row(1, 3, 3, '', 3) + row(2, 1, 4, '', 4), { dims: '[2,3,4]' }, 'The loop ends and <code>Some(Shape([2,3,4]))</code> is returned.') },
+    { lines: [5, 18, 20, 22, 24, 25], viz: `<div class="note">Counter-example: self=[2,3], other=[4,3]</div>` + vars({ i: 0, a: 2, b: 4 }) +
+        `<div class="note">a≠b, a≠1, b≠1 → the else branch <b>returns None</b>, and elementwise turns that into a <code>BroadcastMismatch</code> error.</div>` },
+  ];
+}
+
+/* ================= 4. Layout::broadcast_strides ================= */
+const D4 = { name: '4. Layout::broadcast_strides', code: [
+'fn broadcast_strides(&self, target: &Shape) -> Vec<usize> {',
+'    let mut out = vec![0; target.rank()];',
+'    let offset = target.rank() - self.shape.rank();',
+'',
+'    for d in offset..target.rank() {',
+'        let i = d - offset;',
+'        if self.shape.dims()[i] != 1 {',
+'            out[d] = self.strides[i];',
+'        }',
+'    }',
+'',
+'    out',
+'}'], steps: [] };
+{
+  const v = (vs, outv, note, marks = {}) =>
+    `<div class="note">self: shape=[3,1], strides=[1,1]; target=[2,3,4] (the broadcast output shape)</div>` +
+    vars(Object.assign({ target: '[2,3,4]' }, vs)) +
+    `<div class="note">out (how far one step on each output axis moves when reading a): <b>[${outv}]</b></div>` + `<div class="note">${note}</div>`;
+  D4.steps = [
+    { lines: [2], viz: v({}, '0,0,0', 'Fill everything with 0 first. Stride 0 means: however many steps you take along this axis, you read the same element = "repeat" = broadcast.') },
+    { lines: [3], viz: v({ offset: '3 - 2 = 1' }, '0,0,0', 'self has 1 fewer axis than target; the missing one is the leading axis (out[0] stays 0). Axis i of self corresponds to axis i+offset of target.') },
+    { lines: [5, 6, 7], viz: v({ offset: 1, d: 1, i: 0, 'dims[0]': 3 }, '0,0,0', 'd=1: i=0, that axis of self has length 3 ≠ 1, so it is a real axis → the if condition holds and line 8 runs next.') },
+    { lines: [8], viz: v({ offset: 1, d: 1, i: 0 }, '0,1,0', '<code>out[1] = self.strides[0] = 1</code>.') },
+    { lines: [5, 6, 7], viz: v({ offset: 1, d: 2, i: 1, 'dims[1]': 1 }, '0,1,0', 'd=2: i=1, that axis of self has length 1, so the <b>if is skipped</b> and out[2] stays 0 → this axis is broadcast (the same element is read repeatedly).') },
+    { lines: [7], viz: `<div class="note"><b>Why test <code>!= 1</code> and not <code>!= 0</code>?</b><br>
+      <code>dims()[i]</code> is <b>how many elements</b> the axis has (its length), not an index.<br><br>
+      • Length <b>1</b>: the axis has a single element. The output axis may have 4 slots, indices 0,1,2,3, but a has only one number to read, so it must stay put → stride 0.<br>
+      • Length <b>≠ 1</b> (e.g. 3): <code>broadcast_shape</code> already guarantees it equals the output length, so indices 0,1,2 map one-to-one to a's 3 numbers → keep the real stride.<br>
+      • Length <b>0</b>: an empty tensor has no elements, the loop never runs, and the stride does not matter.<br><br>
+      Compare: an axis of length 3 and stride 1 → indices 0,1,2 read a[0],a[1],a[2]; a length-1 axis stretched to 4 → indices 0,1,2,3 all read a[0].</div>` },
+    { lines: [12], viz: v({}, '0,1,0', 'Returns <b>[0, 1, 0]</b>: the missing leading axis (0) and the length-1 axis (0) both get stride 0.') },
+  ];
+}
+
+D4.extra = () => `<h2 style="margin-top:18px">Drag the output index: watch how the read pointer into a moves</h2>
+  <div class="note">a: shape=[3,1], data [10,20,30]; the resulting broadcast strides are <b>[0,1,0]</b>.<br>
+  <b>offset_a = x×0 + y×1 + z×0 = y</b>. Only y moves the pointer; dragging x or z never moves it. That is "repeat".</div>
+  <div class="vars">x(axis 0, 0..1) <input type="range" min="0" max="1" value="0" id="sx" oninput="d4slide()"> <span id="sxv"></span><br>
+  y(axis 1, 0..2) <input type="range" min="0" max="2" value="0" id="sy" oninput="d4slide()"> <span id="syv"></span><br>
+  z(axis 2, 0..3) <input type="range" min="0" max="3" value="0" id="sz" oninput="d4slide()"> <span id="szv"></span></div>
+  <div class="note" id="scalc"></div><div id="sdata"></div>`;
+D4.after = () => d4slide();
+function d4slide() {
+  const g = id => document.getElementById(id);
+  const x = +g('sx').value, y = +g('sy').value, z = +g('sz').value;
+  g('sxv').textContent = x; g('syv').textContent = y; g('szv').textContent = z;
+  const off = x * 0 + y * 1 + z * 0;
+  g('scalc').innerHTML = `index (${x},${y},${z}) → offset_a = ${x}×<span class="r">0</span> + ${y}×<span class="b">1</span> + ${z}×<span class="r">0</span> = <b>${off}</b> → reads <b>${[10,20,30][off]}</b>`;
+  g('sdata').innerHTML = cells([10, 20, 30], { [off]: 'hi' }, 'data of a');
+}
+
+/* ================= 5. Tensor::elementwise ================= */
+const D5 = { name: '5. Tensor::elementwise', code: [
+'pub fn elementwise(&self, other: &Tensor, op: impl Fn(f32, f32) -> f32) -> Result<Tensor, TensorError> {',
+'    if self.dtype != other.dtype {',
+'        return Err(TensorError::DTypeMismatch { lhs: self.dtype, rhs: other.dtype });',
+'    }',
+'    if self.device != other.device {',
+'        return Err(TensorError::DeviceMismatch { lhs: self.device, rhs: other.device });',
+'    }',
+'',
+'    let out_shape = match self.shape().broadcast_shape(other.shape()) {',
+'        Some(shape) => shape,',
+'        None => {',
+'            return Err(TensorError::BroadcastMismatch { lhs: self.shape().clone(), rhs: other.shape().clone() });',
+'        }',
+'    };',
+'',
+'    match (&*self.storage, &*other.storage) {',
+'        (CpuStorage::F32(a), CpuStorage::F32(b)) => {',
+'            let out_dims = out_shape.dims();',
+'            let a_strides = self.layout.broadcast_strides(&out_shape);',
+'            let b_strides = other.layout.broadcast_strides(&out_shape);',
+'',
+'            let mut data = Vec::with_capacity(out_shape.elem_count());',
+'',
+'            for flat in 0..out_shape.elem_count() {',
+'                let mut offset_a = self.layout.start_offset();',
+'                let mut offset_b = other.layout.start_offset();',
+'                let out_index = out_shape.unravel_index(flat);',
+'                for d in 0..out_shape.rank() {',
+'                    offset_a += out_index[d] * a_strides[d];',
+'                    offset_b += out_index[d] * b_strides[d];',
+'                }',
+'',
+'                data.push(op(a[offset_a], b[offset_b]));',
+'            }',
+'',
+'            Ok(Tensor::from_vec(data, out_dims))',
+'        }',
+'    }',
+'}'], steps: [] };
+{
+  const A = [10, 20], B = [1, 2, 3];
+  const os = [3, 1], od = [2, 3], as_ = [1, 0], bs = [0, 1];
+  const head = `<div class="note">Example (addition): <span class="a">a</span> = shape [2,1] data [10,20]; <span class="b">b</span> = shape [3] data [1,2,3]; output shape [2,3].</div>`;
+  const store = (oa, ob, of, out, labelOut = 'out') =>
+    cells(A, oa === null ? {} : { [oa]: 'hi' }, 'a storage') +
+    cells(B, ob === null ? {} : { [ob]: 'hi2' }, 'b storage') +
+    cells(range(6).map(i => out[i] ?? '·'), of === null ? {} : { [of]: 'hi3' }, labelOut);
+  D5.steps = [
+    { lines: [2, 5], viz: head + `<div class="note">Both tensors must have the same dtype and device, otherwise <code>DTypeMismatch</code> / <code>DeviceMismatch</code> is returned. Both are F32/Cpu here, so this passes.</div>` + store(null, null, null, []) },
+    { lines: [9, 10], viz: head + vars({ out_shape: '[2,3](from broadcast_shape([2,1],[3]))' }) + `<div class="note">Call the algorithm from tab 3 to get the output shape; a None result is wrapped into a <code>BroadcastMismatch</code> error.</div>` + store(null, null, null, []) },
+    { lines: [16, 17], viz: head + `<div class="note"><code>match</code> matches both storages at once and pulls out their underlying <code>Vec&lt;f32&gt;</code> (as references a and b).</div>` + store(null, null, null, []) },
+    { lines: [18, 19, 20, 22], viz: head + vars({ out_dims: '[2,3]', a_strides: '[1,0](tab 4: axis 1 of a is broadcast)', b_strides: '[0,1](b is missing axis 0, so it is broadcast)', data: '[]' }) + store(null, null, null, []) },
+  ];
+  const out2 = [];
+  for (let flat = 0; flat < 6; flat++) {
+    const out_index = od.map((n, d) => Math.floor(flat / os[d]) % n);
+    const oa = out_index[0] * as_[0] + out_index[1] * as_[1];
+    const ob = out_index[0] * bs[0] + out_index[1] * bs[1];
+    const val = A[oa] + B[ob];
+    out2.push(val);
+    const rows = [0, 1].map(d => `<tr><td>${d}</td><td>out_index[${d}] = (${flat}/${os[d]})%${od[d]} = <b>${out_index[d]}</b></td><td class="a">${out_index[d]}×${as_[d]} = ${out_index[d] * as_[d]}</td><td class="b">${out_index[d]}×${bs[d]} = ${out_index[d] * bs[d]}</td></tr>`).join('');
+    const tbl = `<table><tr><th>d</th><th>out_index[d](from unravel_index)</th><th class="a">offset_a +=</th><th class="b">offset_b +=</th></tr>${rows}</table>`;
+    D5.steps.push({
+      lines: [24, 25, 26, 27, 28, 29, 30, 33],
+      viz: head + vars({ flat, offset_a: oa, offset_b: ob }) + tbl + store(oa, ob, flat, out2.slice()) +
+        `<div class="note">flat=${flat}: index [${out_index}]; <span class="a">offset_a=${oa}</span>, <span class="b">offset_b=${ob}</span>; <code>op(a[${oa}], b[${ob}]) = ${A[oa]}+${B[ob]} = ${val}</code>, pushed into data.<br>Note: a's offset only changes with the row (axis 1 has stride 0), and b's offset only changes with the column (axis 0 has stride 0).</div>`,
+    });
+  }
+  D5.steps.push({ lines: [36], viz: head + vars({ data: '[11,12,13,21,22,23]' }) + store(null, null, null, out2) + `<div class="note">The loop ends; <code>Tensor::from_vec(data, [2,3])</code> wraps the result into a new tensor and returns <code>Ok(..)</code>.</div>` });
+}
+
+/* ================= 6. Shape::unravel_index ================= */
+const D6 = { name: '6. Shape::unravel_index', code: [
+'pub fn unravel_index(&self, flat: usize) -> Vec<usize> {',
+'    let strides = self.strides();',
+'    (0..self.rank()).map(|d| (flat / strides[d]) % self.0[d]).collect()',
+'}'], steps: [] };
+{
+  const os = [12, 4, 1], od = [2, 3, 4];
+  const flat = 17;
+  const bar = (hl) => cells(range(24), hl, 'flat position');
+  const out_index = od.map((n, d) => Math.floor(flat / os[d]) % n);
+  const mk = (d, note) => {
+    const q = Math.floor(flat / os[d]);
+    const got = out_index.slice(0, d + 1);
+    return { lines: [3], viz:
+      `<div class="note">Decimal analogy: the tens digit of 345 = (345/10)%10. Here a "digit" = an axis, "10" = strides[d], and "how many values a digit can take" = dims[d].</div>` +
+      vars({ 'self (shape)': '[2,3,4]', strides: '[12,4,1]', flat, d, [`flat / strides[${d}]`]: `${flat} / ${os[d]} = ${q}`, [`% self.0[${d}]`]: `${q} % ${od[d]} = ${q % od[d]}`, 'collected so far': `[${got.join(', ')}]` }) +
+      bar({ [flat]: 'hi3' }) + `<div class="note">${note}</div>` };
+  };
+  D6.steps = [
+    { lines: [1, 2], viz: `<div class="note">We are given element number <b>17</b> of the shape (counting from 0) and want its per-axis index in [2,3,4].<br>It is the reverse of <code>index_to_offset</code>: that one goes "index → offset", this one goes "serial number → index".<br>Line 2: first compute the <b>contiguous</b> strides [12,4,1] with <code>self.strides()</code> (derived from dims, not the real strides stored in a Layout).</div>` + vars({ flat, strides: '[12,4,1]' }) + cells(range(24), { 17: 'hi3' }, 'flat position') },
+    mk(0, '<code>17 / 12 = 1</code>: 17 contains one "12". <code>% 2</code> → axis 0 index = <b>1</b>.<br><code>.map</code> runs once for each d=0,1,2 and <code>.collect()</code> gathers the three results into a Vec.'),
+    mk(1, '<code>17 / 4 = 4</code>: 3 of those fours are the one step taken on axis 0 (12 = 3×4). <code>% 3</code> removes that carry → 4 % 3 = <b>1</b>.'),
+    mk(2, '<code>17 / 1 = 17</code>, <code>17 % 4 = 1</code> → axis 2 index = <b>1</b>.'),
+    { lines: [3], viz: vars({ returns: `[${out_index}]`, check: '1×12 + 1×4 + 1×1 = 17 ✓' }) + `<div class="note">Returns <code>vec![1,1,1]</code>.<br>Note: flat must be &lt; the element count (24). Passing 24 does not fail; it silently wraps around to [0,0,0] because of <code>% dims[0]</code>.</div>` + cells(range(24), { 17: 'hi3' }, 'flat position') },
+  ];
+}
+D6.extra = () => `<h2 style="margin-top:18px">Drag flat to see how the three axis indices are computed</h2>
+  <div class="vars">flat <input type="range" min="0" max="23" value="17" id="d6f" oninput="d6slide()"> <span id="d6fv"></span></div>
+  <div id="d6t"></div>`;
+D6.after = () => d6slide();
+function d6slide() {
+  const g = id => document.getElementById(id);
+  const f = +g('d6f').value, os = [12, 4, 1], od = [2, 3, 4];
+  g('d6fv').textContent = f;
+  const c = od.map((n, d) => Math.floor(f / os[d]) % n);
+  g('d6t').innerHTML = `<table><tr><th>axis d</th><th>flat / stride</th><th>% dim</th><th>index</th></tr>` +
+    [0, 1, 2].map(d => `<tr><td>${d}</td><td>${f} / ${os[d]} = ${Math.floor(f / os[d])}</td><td>${Math.floor(f / os[d])} % ${od[d]}</td><td><b>${c[d]}</b></td></tr>`).join('') +
+    `</table><div class="note">Check: ${c[0]}×12 + ${c[1]}×4 + ${c[2]}×1 = <b>${c[0] * 12 + c[1] * 4 + c[2]}</b></div>` +
+    cells(range(24), { [f]: 'hi3' }, 'flat position');
+}
+
+/* ================= 7. Tensor::matmul ================= */
+const D7 = { name: '7. Tensor::matmul', code: [
+'pub fn matmul(&self, other: &Tensor) -> Result<Tensor, TensorError> {',
+'    if self.dtype != other.dtype {',
+'        return Err(TensorError::DTypeMismatch { lhs: self.dtype, rhs: other.dtype });',
+'    }',
+'    if self.device != other.device {',
+'        return Err(TensorError::DeviceMismatch { lhs: self.device, rhs: other.device });',
+'    }',
+'',
+'    let (a_dims, b_dims) = (self.shape().dims(), other.shape().dims());',
+'    if a_dims.len() != 2 || b_dims.len() != 2 || a_dims[1] != b_dims[0] {',
+'        return Err(TensorError::MatmulShapeMismatch { lhs: self.shape().clone(), rhs: other.shape().clone() });',
+'    }',
+'    let (m, k, n) = (a_dims[0], a_dims[1], b_dims[1]);',
+'    let (a_s, b_s) = (self.layout.strides(), other.layout.strides());',
+'',
+'    match (&*self.storage, &*other.storage) {',
+'        (CpuStorage::F32(a), CpuStorage::F32(b)) => {',
+'            let mut data = Vec::with_capacity(m * n);',
+'            for i in 0..m {',
+'                for j in 0..n {',
+'                    let mut acc = 0.0;',
+'                    for t in 0..k {',
+'                        let ia = self.layout.start_offset() + i * a_s[0] + t * a_s[1];',
+'                        let ib = other.layout.start_offset() + j * b_s[1] + t * b_s[0];',
+'                        acc += a[ia] * b[ib];',
+'                    }',
+'                    data.push(acc);',
+'                }',
+'            }',
+'            Ok(Tensor::from_vec(data, &[m, n]))',
+'        }',
+'    }',
+'}'], steps: [] };
+{
+  const A = [1, 2, 3, 4, 5, 6], B = [7, 8, 9, 10, 11, 12];
+  const m = 2, k = 3, n = 2;
+  const mat = (data, r, c, cls, label) =>
+    `<div style="display:inline-block;margin:4px 14px 4px 0;vertical-align:top"><div class="lbl">${label}</div>` +
+    range(r).map(i => `<div class="row">` + range(c).map(j => `<div class="cell ${cls(i, j) || ''}">${data[i * c + j] ?? ''}</div>`).join('') + `</div>`).join('') + `</div>`;
+  const head = `<div class="note">Example: <span class="a">A</span> = [2,3], <span class="b">B</span> = [3,2], C = A×B is [2,2].<br>C[i,j] = row i of A and column j of B, "multiplied element by element and summed".</div>`;
+  const view = (i, j, t, C, extra = '') =>
+    mat(A, m, k, (r, c) => r === i ? (c === t ? 'hi' : 'hi3') : '', 'A (storage [1..6])') +
+    mat(B, k, n, (r, c) => c === j ? (r === t ? 'hi2' : 'hi3') : '', 'B (storage [7..12])') +
+    mat(C, m, n, (r, c) => r === i && c === j ? 'hi' : '', 'C (computed so far)') + extra;
+  D7.steps = [
+    { lines: [2, 5], viz: head + `<div class="note">Same as elementwise: dtype and device must match, otherwise the matching error is returned.</div>` },
+    { lines: [9, 10], viz: head + vars({ a_dims: '[2,3]', b_dims: '[3,2]', 'a_dims[1] != b_dims[0]': '3 != 3 → false, passes' }) + `<div class="note"><b>The inner dimensions must be equal</b>: columns of A, k = rows of B. Otherwise a "row" and a "column" have different lengths and cannot be multiplied element by element. A rank other than 2 is also an error (this version is 2D only).</div>` },
+    { lines: [13, 14], viz: head + vars({ 'm (rows of A)': 2, 'k (shared inner dim)': 3, 'n (columns of B)': 2, a_s: '[3,1] (A\'s strides)', b_s: '[2,1] (B\'s strides)' }) + `<div class="note">The result shape is [m, n] = [2,2]. We read strides so this code needs no change when A or B becomes a transposed view later.</div>` },
+    { lines: [16, 17, 18], viz: head + `<div class="note">Take the <code>Vec&lt;f32&gt;</code> of both storages and create an empty <code>data</code> with capacity m×n = 4; results are pushed one by one in row-major order.</div>` },
+  ];
+  const C = [];
+  for (let i = 0; i < m; i++) for (let j = 0; j < n; j++) {
+    let acc = 0; const terms = [];
+    // enter (i,j): the two outer loops + reset acc
+    D7.steps.push({ lines: j === 0 ? [19, 20, 21] : [20, 21],
+      viz: head + vars({ i, j, acc: 0 }) + view(i, j, -1, C.slice()) +
+        `<div class="note">${j === 0 ? `<code>for i</code> enters row ${i}, ` : ''}<code>for j</code> picks column ${j} and <code>acc</code> is reset: we are computing <b>C[${i},${j}]</b>. Red = row ${i} of A / column ${j} of B.</div>` });
+    for (let t = 0; t < k; t++) {
+      const ia = i * 3 + t * 1, ib = t * 2 + j * 1;
+      acc += A[ia] * B[ib]; terms.push(`${A[ia]}×${B[ib]}`);
+      D7.steps.push({
+        lines: [22, 23, 24, 25],
+        viz: head + vars({ i, j, t, 'ia = i*3 + t*1': ia, 'ib = j*1 + t*2': ib, 'a[ia] × b[ib]': `${A[ia]} × ${B[ib]} = ${A[ia] * B[ib]}`, acc }) +
+          view(i, j, t, C.slice()) +
+          `<div class="note">t=${t}: <code>acc += a[${ia}] * b[${ib}]</code>; running total <b>${terms.join(' + ')} = ${acc}</b>. Orange = the two numbers being multiplied now.` +
+          `<br><code>ia</code> walks along a <b>row</b> of A (stride in front of t: a_s[1]=1); <code>ib</code> walks down a <b>column</b> of B (stride in front of t: b_s[0]=2, skipping a whole row of B each time).</div>`,
+      });
+    }
+    C.push(acc);
+    D7.steps.push({ lines: [27], viz: head + vars({ i, j, acc, data: `[${C.join(', ')}]` }) + view(i, j, -1, C.slice()) +
+      `<div class="note">The inner t loop ends and <code>data.push(acc)</code> stores C[${i},${j}] = <b>${acc}</b>.</div>` });
+  }
+  D7.steps.push({ lines: [30], viz: head + view(-1, -1, -1, C) + `<div class="note">data = [58, 64, 139, 154], and <code>from_vec(data, [2,2])</code> wraps it into the returned tensor. It matches the expected value in the <code>tensor_matmul</code> test.</div>` });
+  D7.steps.push({ lines: [10, 11], viz: `<div class="note">Counter-example: A=[2,3], B=[2,2].</div>` + vars({ 'a_dims[1]': 3, 'b_dims[0]': 2, '3 != 2': 'true' }) + `<div class="note">Inner dimensions 3 ≠ 2, so <code>MatmulShapeMismatch</code> is returned (see the test <code>tensor_matmul_mismatch</code>).</div>` });
+}
+D7.extra = () => `<h2 style="margin-top:18px">Drag i and j: see how C[i,j] comes from one row and one column</h2>
+  <div class="vars">i <input type="range" min="0" max="1" value="0" id="mi" oninput="d7slide()"> <span id="miv"></span>
+  &nbsp; j <input type="range" min="0" max="1" value="0" id="mj" oninput="d7slide()"> <span id="mjv"></span></div>
+  <div id="m7"></div>`;
+D7.after = () => d7slide();
+function d7slide() {
+  const g = id => document.getElementById(id);
+  const i = +g('mi').value, j = +g('mj').value;
+  g('miv').textContent = i; g('mjv').textContent = j;
+  const A = [1, 2, 3, 4, 5, 6], B = [7, 8, 9, 10, 11, 12];
+  const rowA = [0, 1, 2].map(t => A[i * 3 + t]), colB = [0, 1, 2].map(t => B[t * 2 + j]);
+  g('m7').innerHTML = cells(rowA, {}, `A row ${i}`) + cells(colB, {}, `B column ${j}`) +
+    `<div class="note">C[${i},${j}] = ${rowA.map((v, t) => `${v}×${colB[t]}`).join(' + ')} = <b>${rowA.reduce((s, v, t) => s + v * colB[t], 0)}</b></div>`;
+}
+
+/* ================= 8. Layout::transpose ================= */
+const D8 = { name: '8. Layout::transpose', code: [
+'pub fn transpose(&self, dim1: usize, dim2: usize) -> Option<Layout> {',
+'    if dim1 >= self.shape().rank() || dim2 >= self.shape().rank() {',
+'        return None;',
+'    }',
+'',
+'    let mut dims = self.shape().dims().to_vec();',
+'    let mut strides = self.strides.clone();',
+'',
+'    dims.swap(dim1, dim2);',
+'    strides.swap(dim1, dim2);',
+'',
+'    Some(Layout { shape: Shape(dims), strides: strides, offset: self.offset })',
+'}'], steps: [] };
+{
+  const st = range(6).map(i => i + 1);
+  const v = (dims, strides, note, hl = {}) =>
+    `<div class="note">Example: A is [2,3] with storage [1..6] that never moves, and we call <code>transpose(0, 1)</code>.</div>` +
+    vars({ 'dims': `[${dims}]`, 'strides': `[${strides}]` }) + cells(st, hl, 'storage (always this one copy)') +
+    `<div class="note">${note}</div>`;
+  D8.steps = [
+    { lines: [1], viz: v([2, 3], [3, 1], 'Original layout: shape [2,3], strides [3,1]. The matrix is [[1,2,3],[4,5,6]]: one step along axis 0 (next row) skips 3 cells, one step along axis 1 (next column) skips 1 cell.') },
+    { lines: [2], viz: v([2, 3], [3, 1], 'Check that both axes to swap exist (index &lt; rank), otherwise return <code>None</code> (counter-example: <code>transpose(0, 5)</code>).') },
+    { lines: [6, 7], viz: v([2, 3], [3, 1], '<code>dims()</code> returns a read-only slice <code>&amp;[usize]</code>, so to modify it we must copy it into a Vec with <code>.to_vec()</code>; strides is already a Vec, so <code>.clone()</code> is enough. We copy dims and strides to edit them (<b>only these two small arrays are copied, the data is untouched</b>).') },
+    { lines: [9], viz: v([3, 2], [3, 1], 'Swap dims: the shape becomes [3,2].') },
+    { lines: [10], viz: v([3, 2], [1, 3], '<b>Swap strides: [3,1] → [1,3]</b>. This is the whole secret of transpose: now the "next row" skips only 1 cell and the "next column" skips 3.<br>Reading [i,j] = storage[i×1 + j×3]: [0,0]→1, [0,1]→4, [1,0]→2 ... which reads out exactly [[1,4],[2,5],[3,6]].', { 0: 'hi', 3: 'hi2' }) },
+    { lines: [12], viz: v([3, 2], [1, 3], 'Return a new Layout; the offset is unchanged. <code>Shape(dims)</code> builds the tuple struct directly (private fields are accessible inside the same module). Not a single byte of data moved, so transpose is O(1).<br>The price: the layout is no longer "contiguous" (strides are not [2,1]), so <code>to_vec</code> and <code>reshape</code> must handle that case.') },
+  ];
+}
+
+/* ================= 9. Tensor::to_vec (logical order) ================= */
+const D9 = { name: '9. Tensor::to_vec (logical order)', code: [
+'pub fn to_vec(&self) -> Vec<f32> {',
+'    match &*self.storage {',
+'        CpuStorage::F32(data) => {',
+'            let strides = self.layout.strides();',
+'            let count = self.layout.shape().elem_count();',
+'            let mut out = Vec::with_capacity(count);',
+'',
+'            for flat in 0..count {',
+'                let mut offset = self.layout.start_offset();',
+'                let index = self.shape().unravel_index(flat);',
+'                for d in 0..self.layout.shape().rank() {',
+'                    offset += index[d] * strides[d]',
+'                }',
+'',
+'                out.push(data[offset]);',
+'            }',
+'',
+'            out',
+'        }',
+'    }',
+'}'], steps: [] };
+{
+  const S = [1, 2, 3, 4, 5, 6], dims = [3, 2], os = [2, 1], ts = [1, 3];
+  const head = `<div class="note">Example: a transposed tensor with shape [3,2], strides [1,3] and storage still [1..6]. <code>to_vec</code> has to read in "logical row-major" order instead of copying the storage as is.</div>`;
+  D9.steps = [
+    { lines: [4, 5, 6], viz: head + vars({ 'strides': '[1,3] (the real strides stored in the layout)', count: 6, out: '[]' }) + cells(S, {}, 'storage') + `<div class="note"><b>Do not mix the two sets of strides</b>: <code>unravel_index</code> uses the <b>contiguous strides</b> internally to split flat into an index (tab 6), while the <code>strides</code> here are the <b>real strides</b> that turn the index into a storage position (tab 2).</div>` },
+  ];
+  const out = [];
+  for (let flat = 0; flat < 6; flat++) {
+    const idx = dims.map((n, d) => Math.floor(flat / os[d]) % n);
+    const off = idx[0] * ts[0] + idx[1] * ts[1];
+    out.push(S[off]);
+    D9.steps.push({ lines: [8, 9, 10, 11, 12, 15], viz: head +
+      vars({ flat, 'index = unravel_index(flat)': `[${idx}]`, 'offset += index[d]×strides[d]': `${idx[0]}×1 + ${idx[1]}×3 = ${off}`, 'data[offset]': S[off] }) +
+      cells(S, { [off]: 'hi' }, 'storage') + cells(range(6).map(i => out[i] ?? '·'), { [flat]: 'hi3' }, 'out') +
+      `<div class="note">Here <code>index</code> is a <code>Vec</code> (the whole index, returned at once by <code>unravel_index</code>); the inner for adds up <code>index[d]×strides[d]</code> of every axis into offset. Logical position (${idx[0]},${idx[1]}) → storage position ${off}; <code>out.push(data[offset])</code> puts ${S[off]} into out.</div>` });
+  }
+  D9.steps.push({ lines: [18], viz: head + cells(S, {}, 'storage') + cells(out, {}, 'out') + `<div class="note">Returns <b>[1,4,2,5,3,6]</b>, exactly [[1,4],[2,5],[3,6]] flattened row by row.<br>The old <code>data.clone()</code> would return [1,2,3,4,5,6], which is wrong, so <code>to_vec</code> had to be fixed before transpose.</div>` });
+}
+
+/* ================= 10. Layout::is_contiguous ================= */
+const D10 = { name: '10. Layout::is_contiguous', code: [
+'pub fn is_contiguous(&self) -> bool {',
+'    self.strides() == self.shape().strides()',
+'}'], steps: [] };
+{
+  const S = [1, 2, 3, 4, 5, 6];
+  const mk = (title, dims, real, note, hl = {}) =>
+    `<div class="note"><b>${title}</b></div>` +
+    vars({ 'shape.dims': `[${dims}]`, 'self.strides (real strides, stored)': `[${real}]`, 'self.shape.strides() (contiguous strides, computed)': `[${contig(dims)}]`, 'equal?': String(JSON.stringify(real) === JSON.stringify(contig(dims))) }) +
+    cells(S, hl, 'storage') + `<div class="note">${note}</div>`;
+  const contig = d => { const s = Array(d.length).fill(1); for (let i = d.length - 1; i > 0; i--) s[i - 1] = s[i] * d[i]; return s; };
+  D10.steps = [
+    { lines: [1, 2], viz: `<div class="note">A Layout is "contiguous" when <b>walking in logical row-major order is exactly walking the storage from start to end</b>.<br>How to tell: compare the "real strides" with the "contiguous strides computed from the shape"; if the two rulers agree it is contiguous.</div>` },
+    { lines: [2], viz: mk('Example 1: a freshly created [2,3]', [2, 3], [3, 1], 'The strides are equal → <b>true</b>. Logical reads [0,0],[0,1],[0,2],[1,0]... hit storage 0,1,2,3..., in the same order.', { 0: 'hi', 1: 'hi', 2: 'hi', 3: 'hi2', 4: 'hi2', 5: 'hi2' }) },
+    { lines: [2], viz: mk('Example 2: a transposed [3,2]', [3, 2], [1, 3], 'Real [1,3] ≠ contiguous [2,1] → <b>false</b>. Logical reads [0,0],[0,1],[1,0]... hit storage 0,3,1,4,2,5: they jump around, so it is not contiguous.', { 0: 'hi', 3: 'hi', 1: 'hi2', 4: 'hi2', 2: 'hi3', 5: 'hi3' }) },
+    { lines: [2], viz: mk('Example 3: transposed twice, back to [2,3]', [2, 3], [3, 1], 'Swapping the strides twice brings them back to [3,1] → <b>true</b>. The data never moved, so it is contiguous again.') },
+    { lines: [2], viz: `<div class="note"><b>Special case (ignored for now)</b>: for an axis of length 1 the stride does not affect reading. For example shape [3,1] may have real strides [1,1] or [1,7] and read the same, but the check above treats the latter as non-contiguous.<br>The only consequence is one extra copy and the result is still correct, so we ignore it for now.</div>` },
+  ];
+}
+
+/* ================= 11. Tensor::reshape ================= */
+const D11 = { name: '11. Tensor::reshape', code: [
+'pub fn reshape(&self, new_dims: &Vec<usize>) -> Result<Tensor, TensorError> {',
+'    let new_shape = Shape::new(new_dims);',
+'    if new_shape.elem_count() != self.shape().elem_count() {',
+'        return Err(TensorError::ReshapeMismatch {',
+'            lhs: self.shape().clone(),',
+'            rhs: new_shape.clone(),',
+'        });',
+'    }',
+'',
+'    let layout = Layout::contiguous(new_shape);',
+'',
+'    if self.layout.is_contiguous() {',
+'        Ok(Tensor {',
+'            storage: Rc::clone(&self.storage),',
+'            layout: layout,',
+'            dtype: self.dtype,',
+'            device: self.device,',
+'        })',
+'    } else {',
+'        Ok(Tensor::from_vec(self.to_vec(), new_dims))',
+'    }',
+'}'], steps: [] };
+{
+  const S = [1, 2, 3, 4, 5, 6];
+  const head = t => `<div class="note">${t}</div>`;
+  const st = (dims, strides, hl) => vars({ 'self.shape': `[${dims}]`, 'self.strides': `[${strides}]` }) + cells(S, hl || {}, 'storage');
+  D11.steps = [
+    { lines: [1, 2], viz: head('<b>Case A: a contiguous [2,3] → reshape to [3,2]</b>. First build the new Shape from new_dims.') + st([2, 3], [3, 1]) + vars({ new_shape: '[3,2]' }) },
+    { lines: [3], viz: head('<b>Check the element count</b>: 2×3 = 6 and 3×2 = 6, equal, so it passes.<br>[2,3] → [4,2] (8 elements) would return <code>ReshapeMismatch</code>: regrouping a different number of elements is impossible.') + st([2, 3], [3, 1]) },
+    { lines: [10, 12], viz: head('First build the contiguous Layout for the new shape (contiguous strides [2,1] are computed); <code>is_contiguous()</code>: [3,1] == [3,1] → true, so the first branch runs.') + st([2, 3], [3, 1]) },
+    { lines: [13, 14, 15, 16, 17, 18], viz: head('<b>O(1): share the same storage and only swap the Layout</b>.<br><code>Rc::clone</code> just bumps the count by 1; <code>layout</code> is the new Layout built above (shape [3,2], strides [2,1]).') + vars({ 'new shape': '[3,2]', 'new strides': '[2,1]', 'storage': 'the same one (Rc count +1)' }) + cells(S, { 0: 'hi', 1: 'hi', 2: 'hi2', 3: 'hi2', 4: 'hi3', 5: 'hi3' }, 'storage') + head('Logical read [i,j] = storage[i×2 + j] gives [[1,2],[3,4],[5,6]]. No element changed order, only the grouping changed.') },
+    { lines: [12], viz: head('<b>Case B: a freshly transposed t (shape [3,2], strides [1,3]) → reshape to [6]</b>.<br>t\'s logical order is [1,4,2,5,3,6].') + st([3, 2], [1, 3], { 0: 'hi', 3: 'hi', 1: 'hi2', 4: 'hi2', 2: 'hi3', 5: 'hi3' }) + head('<code>is_contiguous()</code>: [1,3] ≠ [2,1] → false, so the else branch runs.') },
+    { lines: [19, 20], viz: head('<b>Why can the storage not be shared?</b><br>If we shared it lazily and read with the contiguous stride [1] we would get [1,2,3,4,5,6], but t\'s logical order is [1,4,2,5,3,6] and reshape must not change that order. The data layout and the logical order disagree, which cannot be expressed with a single stride.') + vars({ 'read after sharing (wrong)': '[1,2,3,4,5,6]', 'correct logical order': '[1,4,2,5,3,6]' }) },
+    { lines: [20], viz: head('<b>The copy branch</b>: <code>self.to_vec()</code> reads [1,4,2,5,3,6] in logical order (using the fixed to_vec from before) and <code>Tensor::from_vec</code> builds a brand-new contiguous Tensor.<br>It costs O(n), so we copy only when we must.') + vars({ 'self.to_vec()': '[1,4,2,5,3,6]', 'new Tensor': 'shape [6], strides [1], a new storage' }) + cells([1, 4, 2, 5, 3, 6], { 0: 'hi', 1: 'hi', 2: 'hi', 3: 'hi', 4: 'hi', 5: 'hi' }, 'new storage') },
+    { lines: [3, 4, 5, 6], viz: head('<b>Counter-example</b>: reshape [2,3] to [4,2].') + vars({ 'new element count': 8, 'old element count': 6, '8 != 6': 'true' }) + head('Returns <code>Err(ReshapeMismatch { lhs: [2,3], rhs: [4,2] })</code>. The <code>new_shape.clone()</code> on line 6 can actually be dropped: once this branch returns, the function is over and <code>Layout::contiguous(new_shape)</code> on line 10 never runs, so writing <code>rhs: new_shape</code> (moving it into the error) also compiles (verified by experiment). Keeping the clone is not wrong, it just costs one extra copy.') },
+  ];
+}
+
+/* ================= 12. Tensor::sum_dim ================= */
+const D12 = { name: '12. Tensor::sum_dim (reduction)', code: [
+'pub fn sum_dim(&self, dim: usize, keep_dim: bool) -> Result<Tensor, TensorError> {',
+'    if self.shape().rank() <= dim {',
+'        return Err(TensorError::DimOutOfRange { dim: dim, rank: self.shape().rank() });',
+'    }',
+'',
+'    let mut keep_dims = self.shape().dims().to_vec();',
+'',
+'    keep_dims[dim] = 1;',
+'    let keep_shape = Shape::new(&keep_dims);',
+'    let strides = self.layout.strides();',
+'',
+'    match &*self.storage {',
+'        CpuStorage::F32(data) => {',
+'            let mut out = Vec::with_capacity(keep_shape.elem_count());',
+'            for flat in 0..keep_shape.elem_count() {',
+'                let index = keep_shape.unravel_index(flat);',
+'                let mut base = self.layout.start_offset();',
+'                for d in 0..self.shape().dims().len() {',
+'                    base += index[d] * strides[d]',
+'                }',
+'',
+'                let mut acc = 0.0;',
+'                for t in 0..self.shape().dims()[dim] {',
+'                    acc += data[base + t * strides[dim]];',
+'                }',
+'',
+'                out.push(acc);',
+'            }',
+'            let mut out_dims = keep_dims;',
+'            if !keep_dim {',
+'                out_dims.remove(dim);',
+'            }',
+'            Ok(Tensor::from_vec(out, &out_dims))',
+'        }',
+'    }',
+'}'], steps: [] };
+D12.intro = () => `
+  <div class="note"><b>① What is the input?</b><br>
+    A tensor A with shape [2,3], an axis number <code>dim</code> and a switch <code>keep_dim</code>.<br>
+    <span class="a">A</span> = [[1,2,3],[4,5,6]]</div>
+  <div class="note"><b>② What is the output?</b> (take <code>dim=1</code> as the example)<br>
+    Along axis 1 (<b>horizontally</b>, the column direction) add up every row, each row becomes one number:<br>
+    <code>[[1,2,3],[4,5,6]]</code> → <b>[6, 15]</b>(1+2+3=6, 4+5+6=15)<br>
+    <code>dim=0</code> (<b>vertically</b>, the row direction) adds up every column instead: → <b>[5, 7, 9]</b>.<br>
+    Rule of thumb: <b>the axis named by dim "disappears"</b> (it is summed away). Shape [2,3] without dim=1 → [2]; without dim=0 → [3].</div>
+  <div class="note"><b>③ What is keep_dim?</b> Whether the vanished axis is really removed or kept with length 1:<br>
+    <code>keep_dim=false</code> → shape [2], data [6,15]; <code>keep_dim=true</code> → shape [2,1], data [[6],[15]].<br>
+    Why keep it: [2,1] can broadcast back to [2,3] (see the broadcasting tabs), e.g. softmax needs <code>x - max</code>.</div>
+  <div class="note"><b>④ Core idea: each output = the sum of one "whole run" of numbers in the input</b><br>
+    Output 0 (6) = the sum of the run <b>1,2,3</b> (row 0 of A); output 1 (15) = the sum of the run <b>4,5,6</b> (row 1).<br>
+    So the algorithm only has to answer two questions:<br>
+    &nbsp;&nbsp;(a) For each output, <b>where in storage does its run start</b>? (called <code>base</code> in the code)<br>
+    &nbsp;&nbsp;(b) How <b>far apart</b> are two neighbouring numbers of the run in storage? (that is <code>strides[dim]</code>)<br>
+    Then start at base, jump strides[dim] each time, jump dims[dim] times, and add everything up.</div>
+  <div class="note">Now the line-by-line execution. The example is fixed: A=[[1,2,3],[4,5,6]], <code>dim=1</code>, <code>keep_dim=false</code>.</div>`;
+{
+  const A = [1, 2, 3, 4, 5, 6];
+  const mat = (hl) =>
+    `<div style="display:inline-block;margin:4px 14px 4px 0;vertical-align:top"><div class="lbl">A (storage [1..6])</div>` +
+    [0, 1].map(i => `<div class="row">` + [0, 1, 2].map(j => `<div class="cell ${hl(i, j) || ''}">${A[i * 3 + j]}</div>`).join('') + `</div>`).join('') + `</div>`;
+  const head = `<div class="note">Example: A=[[1,2,3],[4,5,6]], <code>sum_dim(1, false)</code>. Target output [6, 15].</div>`;
+  D12.steps = [
+    { lines: [2], viz: head + vars({ 'self.shape().rank()': 2, dim: 1, 'rank <= dim': '2 <= 1 → false, passes' }) + mat(() => '') +
+      `<div class="note">The axis number must be &lt; the number of axes. <code>dim=2</code> is out of range and returns <code>DimOutOfRange</code>.</div>` },
+    { lines: [6, 8, 9], viz: head + vars({ keep_dims: '[2,3] → set dim=1 to 1 → [2,1]', keep_shape: 'Shape([2,1])' }) + mat(() => '') +
+      `<div class="note"><b>Why build keep_dims?</b><br>How many numbers the output has is decided by the shape once the dim axis is removed. Setting the dim axis to 1 gives [2,1], which has 2 elements, exactly the output count; each of its positions (i,0) corresponds to "the run of row i of A".<br>We first copy with <code>to_vec()</code> to get something editable, because <code>dims()</code> returns a read-only slice.</div>` },
+    { lines: [10], viz: head + vars({ strides: '[3,1] (the real strides of A)', 'strides[dim]': 'strides[1] = 1 (two neighbours of the run are 1 cell apart)' }) + mat(() => '') +
+      `<div class="note">This answers question (b) above: one step along dim=1 skips <code>strides[1]=1</code> cell in storage.</div>` },
+    { lines: [12, 13, 14], viz: head + vars({ 'keep_shape.elem_count()': 2, out: '[] (capacity 2)' }) + mat(() => '') +
+      `<div class="note">Take the data and prepare an empty out. Then, for every output position <code>flat = 0..2</code>, compute one number and push it in row-major order.</div>` },
+  ];
+  const out = [];
+  for (let flat = 0; flat < 2; flat++) {
+    const index = [flat, 0];
+    const base = index[0] * 3 + index[1] * 1;
+    const own = (i) => i === flat ? 'hi3' : '';
+    D12.steps.push({ lines: [15, 16], viz: head +
+      vars({ flat, 'index = keep_shape.unravel_index(flat)': `[${index}]` }) +
+      mat((i, j) => own(i)) +
+      `<div class="note"><b>Output position ${flat}</b> has index [${index}] in keep_shape [2,1]: axis 0 = ${flat} (row ${flat}) and axis 1 is always 0 (because the dim axis was set to length 1). Red = the run this output has to add up.</div>` });
+    D12.steps.push({ lines: [17, 18, 19], viz: head +
+      vars({ flat, index: `[${index}]`, 'base = start_offset + Σ index[d]×strides[d]': `0 + ${index[0]}×3 + ${index[1]}×1 = ${base}` }) +
+      mat((i, j) => i * 3 + j === base ? 'hi' : own(i)) +
+      `<div class="note"><b>Answering question (a): where does the run start?</b><br>Convert the index [${index}] to a storage position with A's real strides [3,1] and we get <code>base=${base}</code> (orange).<br>Because index[1] is always 0, base points exactly at the <b>first element</b> of the run.</div>` });
+    let acc = 0;
+    D12.steps.push({ lines: [22], viz: head + vars({ flat, base, acc: 0 }) + mat((i, j) => i * 3 + j === base ? 'hi' : own(i)) + `<div class="note">Reset the accumulator.</div>` });
+    for (let t = 0; t < 3; t++) {
+      const pos = base + t * 1;
+      acc += A[pos];
+      D12.steps.push({ lines: [23, 24], viz: head +
+        vars({ flat, base, t, 'pos = base + t×strides[dim]': `${base} + ${t}×1 = ${pos}`, 'data[pos]': A[pos], acc: `${acc}` }) +
+        mat((i, j) => i * 3 + j === pos ? 'hi' : own(i)) +
+        `<div class="note">Start at base and jump <code>strides[dim]=1</code> cell each time, <code>dims[dim]=3</code> times in all (t=0,1,2).<br>acc = ${A.slice(base, base + t + 1).join(' + ')} = <b>${acc}</b></div>` });
+    }
+    out.push(acc);
+    D12.steps.push({ lines: [27], viz: head + vars({ flat, 'out': `[${out.join(', ')}]` }) + mat((i, j) => own(i)) +
+      `<div class="note"><code>out.push(${acc})</code>: row ${flat} was reduced to ${acc}.${flat === 0 ? ' Next, flat=1.' : ''}</div>` });
+  }
+  D12.steps.push({ lines: [29, 30, 31, 33], viz: head + vars({ out: '[6, 15]', keep_dims: '[2,1]', keep_dim: 'false', 'after out_dims.remove(1)': 'out_dims = [2]' }) + mat(() => '') +
+    `<div class="note"><b>Last step: decide the output shape</b>. The data out=[6,15] is finished.<br><code>keep_dim=false</code> → remove the dim=1 axis from [2,1] → shape [2] → <b>[6, 15]</b>.<br><code>keep_dim=true</code> → keep it, shape [2,1].<br>Rust note: line 29 <b>moves</b> <code>keep_dims</code> into <code>out_dims</code>, so keep_dims cannot be used afterwards; the earlier <code>Shape::new(&amp;keep_dims)</code> was only a borrow and is already finished, so this is fine.</div>` });
+  D12.steps.push({ lines: [2, 3], viz: `<div class="note">Counter-example: <code>sum_dim(2, false)</code> on shape [2,3].</div>` + vars({ dim: 2, 'rank': 2, 'rank <= dim': '2 <= 2 → true' }) + `<div class="note">Returns <code>Err(DimOutOfRange { dim: 2, rank: 2 })</code>.</div>` });
+}
+D12.extra = () => `<h2 style="margin-top:18px">Try it yourself: pick dim and keep_dim and see how the output arises</h2>
+  <div class="vars">dim <select id="rd" onchange="d12slide()"><option value="0">0 (add vertically: one number per column)</option><option value="1" selected>1 (add horizontally: one number per row)</option></select>
+  &nbsp; keep_dim <input type="checkbox" id="rk" onchange="d12slide()">
+  &nbsp; which output to look at <input type="range" min="0" max="2" value="0" id="rf" oninput="d12slide()"> <span id="rfv"></span></div>
+  <div id="r12"></div>`;
+D12.after = () => d12slide();
+function d12slide() {
+  const g = id => document.getElementById(id);
+  const A = [1, 2, 3, 4, 5, 6], dims = [2, 3], st = [3, 1];
+  const dim = +g('rd').value, keep = g('rk').checked;
+  const keepDims = dims.map((n, i) => i === dim ? 1 : n);
+  const n = keepDims.reduce((a, b) => a * b, 1);
+  const rf = g('rf'); rf.max = n - 1;
+  const f = Math.min(+rf.value, n - 1);
+  g('rfv').textContent = f;
+  const ks = [keepDims[1], 1];
+  const idxOf = o => [Math.floor(o / ks[0]) % keepDims[0], o % keepDims[1]];
+  const idx = idxOf(f);
+  const base = idx[0] * st[0] + idx[1] * st[1];
+  const picked = []; for (let t = 0; t < dims[dim]; t++) picked.push(base + t * st[dim]);
+  const sums = []; for (let o = 0; o < n; o++) {
+    const ix = idxOf(o); const b = ix[0] * st[0] + ix[1] * st[1]; let a = 0;
+    for (let t = 0; t < dims[dim]; t++) a += A[b + t * st[dim]];
+    sums.push(a);
+  }
+  const outDims = keep ? keepDims : keepDims.filter((_, i) => i !== dim);
+  const m = [0, 1].map(i => `<div class="row">` + [0, 1, 2].map(j => `<div class="cell ${picked.includes(i * 3 + j) ? 'hi' : ''}">${A[i * 3 + j]}</div>`).join('') + `</div>`).join('');
+  g('r12').innerHTML = `<div class="lbl">A (orange = the run that output ${f} adds up)</div>${m}` +
+    vars({ keep_dims: `[${keepDims}]`, [`index of output ${f} in keep_dims`]: `[${idx}]`, base, 'positions of the run in storage': `base + t×strides[${dim}] = ${picked.join(', ')} (${st[dim]} cell(s) per jump, ${dims[dim]} numbers)` }) +
+    `<div class="note">Output ${f} = ${picked.map(p => A[p]).join(' + ')} = <b>${sums[f]}</b><br>All outputs: <b>[${sums.join(', ')}]</b>, keep_dim=${keep} → final shape <b>[${outDims}]</b></div>`;
+}
+
+D1.intro = () => `<div class="note"><b>Input</b>: a shape, e.g. [2,3,4].<br><b>Output</b>: a list of strides, e.g. [12,4,1]. strides[d] = how many cells to skip in the flat storage for one step along axis d.<br><b>Core idea</b>: neighbours on the last axis are adjacent, so its stride is always 1; each axis before it has stride = next axis' stride × next axis' length (it has to skip a whole "sub-block"). So multiply from back to front.</div>`;
+
+D2.intro = () => `<div class="note"><b>Input</b>: a Layout (shape + strides + start offset) and a multi-dimensional index, e.g. [1,2,3].<br><b>Output</b>: the position of that element in the flat storage (Some(23)); None if the index is invalid (wrong length or out of bounds).<br><b>Core idea</b>: for each axis, index × that axis' stride = the position contributed by the axis; add them all up plus the start offset. Bounds are checked first so we never read somewhere else.</div>`;
+
+D3.intro = () => `<div class="note"><b>Input</b>: two shapes, e.g. [3,1] and [2,3,4].<br><b>Output</b>: their broadcast shape Some([2,3,4]), or None if they cannot be broadcast.<br><b>Core idea</b>: right-align the two shapes (pad the shorter one with 1s on the left), then compare axis by axis: equal → keep it; one side is 1 → take the other side; otherwise (different and neither is 1) they cannot be broadcast.</div>`;
+
+D4.intro = () => `<div class="note"><b>Input</b>: a Layout (e.g. shape [3,1]) and a target shape (e.g. [2,3,4]).<br><b>Output</b>: the strides to use on each target axis when reading this tensor's storage "as if" it had the target shape, e.g. [0,1,0].<br><b>Core idea</b>: axes that exist in the target but not in self, and axes of length 1 in self, must "read the same element repeatedly", so their stride is 0; every other axis keeps self's original stride.</div>`;
+
+D5.intro = () => `<div class="note"><b>Input</b>: two tensors a and b (shapes may differ but must be broadcastable) and a binary operation op (add, sub, mul, div, ...).<br><b>Output</b>: a new tensor whose shape is the broadcast shape, with each position = op(the matching number of a, the matching number of b).<br><b>Core idea</b>: for each output position, split the serial number flat into per-axis indices (unravel_index), multiply by the broadcast strides of a and b to get each read position, read the two numbers, apply op and put the result in.</div>`;
+
+D6.intro = () => `<div class="note"><b>Input</b>: a shape (e.g. [2,3,4]) and a serial number flat (which element in row-major order, counting from 0), e.g. 17.<br><b>Output</b>: the element's index on every axis, as a Vec, e.g. [1,1,1].<br><b>Core idea</b>: same as ones, tens and hundreds digits: use the contiguous strides as "place values"; flat / place value = how many steps were taken, then % the axis length drops the carry from the higher places.</div>`;
+
+D7.intro = () => `<div class="note"><b>Input</b>: two 2D tensors, A [m,k] and B [k,n] (columns of A must equal rows of B).<br><b>Output</b>: C [m,n], where C[i,j] = row i of A and column j of B "multiplied element by element and summed".<br><b>Core idea</b>: three nested loops: i picks the row, j picks the column and t walks along the shared inner dimension k, accumulating A[i,t]×B[t,j]; values are read through the real strides, so transposed views work directly.</div>`;
+
+D8.intro = () => `<div class="note"><b>Input</b>: a Layout and the two axes dim1, dim2 to swap.<br><b>Output</b>: a new Layout in which the lengths and strides of those two axes are swapped and the start offset is unchanged; None if an axis is out of range.<br><b>Core idea</b>: transpose moves no data, it only changes the "way of reading": swap the matching two entries of dims and strides at the same time and the same storage is read as the transposed matrix.</div>`;
+
+D9.intro = () => `<div class="note"><b>Input</b>: a tensor (possibly a non-contiguous transposed view).<br><b>Output</b>: a flat Vec in "logical row-major order" (for a contiguous tensor that is exactly the storage; after a transpose it differs).<br><b>Core idea</b>: for the logical element number flat: split it into an index, convert it to a storage position with the <b>real strides</b>, read it and push it into out, one after another.</div>`;
+
+D10.intro = () => `<div class="note"><b>Input</b>: a Layout.<br><b>Output</b>: a bool: whether walking in logical order is exactly walking the storage from start to end.<br><b>Core idea</b>: compare the "real strides" with the "contiguous strides computed from the shape"; equal means contiguous.</div>`;
+
+D11.intro = () => `<div class="note"><b>Input</b>: a tensor and a new shape new_dims (the element count must stay the same).<br><b>Output</b>: a new tensor with the same elements in the same logical order, only grouped differently; an error if the element count differs.<br><b>Core idea</b>: if contiguous, share the same storage and only swap the Layout (O(1)); otherwise read the elements out in logical order (to_vec) and build a new contiguous tensor (O(n)).</div>`;
+
+/* ================= framework ================= */
+const demos = [D1, D2, D3, D4, D5, D6, D7, D8, D9, D10, D11, D12];
+let cur = 0, step = 0, timer = null;
+
+function draw() {
+  const d = demos[cur], s = d.steps[step];
+  $('#tabs').innerHTML = demos.map((x, i) => `<button class="${i === cur ? 'on' : ''}" onclick="sel(${i})">${x.name}</button>`).join('');
+  const code = d.code.map((l, i) => `<span class="ln ${s.lines.includes(i + 1) ? 'on' : ''}"><i>${i + 1}</i>${esc(l)}</span>`).join('');
+  $('#view').innerHTML = `<div class="card"><h2>${d.name}</h2>
+    <div class="ctrl"><button class="g" onclick="go(-1)">Previous</button><button onclick="go(1)">Next</button>
+    <button onclick="play()">${timer ? 'Pause' : 'Autoplay'}</button> Step ${step + 1}/${d.steps.length}</div>
+    ${d.intro ? d.intro() : ''}
+    <div class="grid"><div class="code">${code}</div><div>${s.viz}</div></div>${d.extra ? d.extra() : ''}</div>`;
+  if (d.after) d.after();
+}
+function sel(i) { stop(); cur = i; step = 0; draw(); }
+function go(k) { const n = demos[cur].steps.length; step = (step + k + n) % n; draw(); }
+function stop() { if (timer) { clearInterval(timer); timer = null; } }
+function play() {
+  if (timer) { stop(); draw(); return; }
+  timer = setInterval(() => go(1), 1600);
+  draw();
+}
+draw();
+</script>
+</body>
+</html>
