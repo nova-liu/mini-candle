@@ -1,6 +1,6 @@
 # mini-candle learning project: Handoff
 
-Last updated: 2026-12-23
+Last updated: 2026-12-24
 
 ## Goal
 
@@ -8,7 +8,7 @@ Learn Rust and the internals of a tensor / Transformer inference framework by bu
 
 - Do not copy candle's source. Use our own design and treat candle as a reference implementation.
 - The user is learning Rust and types all commands and code by hand. The assistant explains, gives steps, writes tests and reviews. The assistant does **not** edit `src/` on its own unless the user explicitly asks (adding tests is allowed).
-- **Language: all explanations, docs, comments and animations are in English** (changed on 2026-12-23). Prefer intuition and concrete examples. The user may ask basic Rust questions at any time; pause the main line and answer them first.
+- **Language: teach in Chinese; keep repository docs, code comments, and animations in English.** Prefer intuition and concrete examples. The user may ask basic Rust questions at any time; pause the main line and answer them first.
 
 ## Overall plan and progress
 
@@ -105,7 +105,7 @@ Performance work, a Metal backend, reading candle's benchmarks/issues, maybe a P
 ## Common commands
 
 ```bash
-cd /Users/solar/projects/nova/rapi
+cd /Users/solar/projects/nova/mini-candle
 cargo test
 cargo fmt          # only if the user agrees
 ```
