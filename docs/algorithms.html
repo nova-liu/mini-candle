@@ -709,8 +709,85 @@ D10.intro = () => `<div class="note"><b>Input</b>: a Layout.<br><b>Output</b>: a
 
 D11.intro = () => `<div class="note"><b>Input</b>: a tensor and a new shape new_dims (the element count must stay the same).<br><b>Output</b>: a new tensor with the same elements in the same logical order, only grouped differently; an error if the element count differs.<br><b>Core idea</b>: if contiguous, share the same storage and only swap the Layout (O(1)); otherwise read the elements out in logical order (to_vec) and build a new contiguous tensor (O(n)).</div>`;
 
+/* ================= 13. Tensor::reduce_dim ================= */
+const D13 = { name: '13. Tensor::reduce_dim (reference)', code: [
+'fn reduce_dim(',
+'    &self, dim: usize, keep_dim: bool, init: f32,',
+'    combine: impl Fn(f32, f32) -> f32,',
+') -> Result<Tensor, TensorError> {',
+'    let dims = self.shape().dims();',
+'    if dim >= dims.len() {',
+'        return Err(TensorError::DimOutOfRange { dim, rank: dims.len() });',
+'    }',
+'    let mut out_dims = dims.to_vec();',
+'    out_dims[dim] = 1;',
+'    let keep_shape = Shape::new(&out_dims);',
+'    let strides = self.layout.strides();',
+'    match &*self.storage {',
+'        CpuStorage::F32(data) => {',
+'            let mut out = Vec::with_capacity(keep_shape.elem_count());',
+'            for flat in 0..keep_shape.elem_count() {',
+'                let index = keep_shape.unravel_index(flat);',
+'                let mut base = self.layout.start_offset();',
+'                for d in 0..dims.len() {',
+'                    base += index[d] * strides[d];',
+'                }',
+'                let mut acc = init;',
+'                for t in 0..dims[dim] {',
+'                    acc = combine(acc, data[base + t * strides[dim]]);',
+'                }',
+'                out.push(acc);',
+'            }',
+'            if !keep_dim {',
+'                out_dims.remove(dim);',
+'            }',
+'            Ok(Tensor::from_vec(out, &out_dims))',
+'        }',
+'    }',
+'}'], steps: [] };
+D13.intro = () => `<div class="note"><b>Input</b>: a tensor, an axis <code>dim</code>, a <code>keep_dim</code> flag, a starting value <code>init</code>, and a rule <code>combine(acc, x)</code> for updating the running result.<br>
+  <b>Output</b>: one value for each group along that axis. For [-4, -2, -7] with dim=0 and keep_dim=false, sum returns the scalar -13 and max returns the scalar -2. Both have shape [].<br>
+  <b>Core idea</b>: the shape and strides still tell us <i>which values to read</i>. Only the starting value and update rule change. Sum starts at 0 and adds; max starts at negative infinity and keeps the larger value. Softmax needs max before exponentiation to avoid overflow.<br>
+  This is reference code to compare with your existing <code>sum_dim</code>; it is not yet in the Rust source.</div>`;
+{
+  const data = [-4, -2, -7];
+  const example = (mark = null) => cells(data, mark === null ? {} : { [mark]: 'hi' }, 'input [3]');
+  D13.steps.push(
+    { lines: [5, 6], viz: example() + vars({ dim: 0, rank: 1, keep_dim: false }) +
+      '<div class="note">Both examples reduce axis 0. It exists because 0 is less than the rank, 1.</div>' },
+    { lines: [9, 10, 11, 12], viz: example() + vars({ out_dims: '[1]', strides: '[1]' }) +
+      '<div class="note">Shrink the axis to length 1 temporarily: there is one group to reduce. Keep the input stride so we can still walk through all three original values.</div>' },
+    { lines: [13, 14, 15], viz: example() + vars({ out: '[]' }) +
+      '<div class="note">Borrow the input data and reserve space for one result.</div>' },
+  );
+  for (const { name, init, combine, rule } of [
+    { name: 'Sum', init: 0, combine: (acc, x) => acc + x, rule: 'acc + x' },
+    { name: 'Max', init: -Infinity, combine: Math.max, rule: 'max(acc, x)' },
+  ]) {
+    const note = text => `<div class="note"><b>${name}:</b> ${text}</div>`;
+    D13.steps.push({ lines: [16, 17, 18, 19, 20], viz: example(0) + vars({ flat: 0, index: '[0]', base: 0 }) +
+      note('The only output group starts at storage offset 0. Max repeats the same setup and reads the same three values as sum.') });
+    let acc = init;
+    D13.steps.push({ lines: [22], viz: example() + vars({ init, acc }) +
+      note(name === 'Sum' ? 'Start at zero so the first addition leaves the input value unchanged.' : 'Start at negative infinity. Starting at 0 would return 0 for this all-negative input, even though 0 is not present.') });
+    data.forEach((x, t) => {
+      const before = acc;
+      acc = combine(acc, x);
+      D13.steps.push({ lines: [23, 24], viz: example(t) + vars({ t, 'acc before': before, x, 'acc after': acc }) +
+        note(`<code>combine(acc, x)</code> means <code>${rule}</code> for this call.`) });
+    });
+    D13.steps.push(
+      { lines: [26], viz: example() + vars({ out: `[${acc}]` }) + note('Store the finished result for this group.') },
+      { lines: [28, 29, 31], viz: vars({ keep_dim: false, out_dims: '[]', value: acc }) +
+        note('Remove the reduced axis and return a scalar. With keep_dim=true, the same value would have shape [1].') },
+    );
+  }
+  D13.steps.push({ lines: [5, 6, 7], viz: example() + vars({ dim: 1, rank: 1 }) +
+    '<div class="note">Counter-example: this input has only axis 0. Asking for axis 1 returns <code>DimOutOfRange</code> before reading data.</div>' });
+}
+
 /* ================= framework ================= */
-const demos = [D1, D2, D3, D4, D5, D6, D7, D8, D9, D10, D11, D12];
+const demos = [D1, D2, D3, D4, D5, D6, D7, D8, D9, D10, D11, D12, D13];
 let cur = 0, step = 0, timer = null;
 
 function draw() {

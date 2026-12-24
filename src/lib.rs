@@ -330,12 +330,8 @@ impl Tensor {
     }
 
     fn map_elements(&self, f: impl Fn(f32) -> f32) -> Tensor {
-        match &*self.storage {
-            CpuStorage::F32(data) => {
-                let out = data.iter().map(|x: &f32| f(*x)).collect();
-                Tensor::from_vec(out, self.shape().dims())
-            }
-        }
+        let out = self.to_vec().into_iter().map(f).collect();
+        Tensor::from_vec(out, self.shape().dims())
     }
 
     pub fn add_scalar(&self, scalar: f32) -> Tensor {
@@ -344,6 +340,14 @@ impl Tensor {
 
     pub fn mul_scalar(&self, scalar: f32) -> Tensor {
         self.map_elements(|x| x * scalar)
+    }
+
+    pub fn exp(&self) -> Tensor {
+        self.map_elements(|x| x.exp())
+    }
+
+    pub fn sqrt(&self) -> Tensor {
+        self.map_elements(|x| x.sqrt())
     }
 
     pub fn matmul(&self, other: &Tensor) -> Result<Tensor, TensorError> {
@@ -435,7 +439,7 @@ impl Tensor {
         let mut keep_dims = self.shape().dims().to_vec();
 
         keep_dims[dim] = 1;
-        let  keep_shape = Shape::new(&keep_dims);
+        let keep_shape = Shape::new(&keep_dims);
         let strides = self.layout.strides();
 
         match &*self.storage {
@@ -455,11 +459,52 @@ impl Tensor {
 
                     out.push(acc);
                 }
-                let mut out_dims = keep_dims ;
+                let mut out_dims: Vec<usize> = keep_dims ;
                 if !keep_dim {
                     out_dims.remove(dim);
                 }
                 Ok(Tensor::from_vec(out, &out_dims))
+            }
+        }
+    }
+
+    pub fn mean_dim(&self, dim: usize, keep_dim: bool) -> Result<Tensor, TensorError> {
+        if self.shape().rank() <= dim {
+            return Err(TensorError::DimOutOfRange{dim:dim, rank:self.shape().rank()});
+        }
+
+        let mut keep_dims = self.shape().dims().to_vec();
+        keep_dims[dim] = 1;
+
+        let keep_shape = Shape::new(&keep_dims);
+        let strides = self.layout.strides();
+
+        match &*self.storage {
+            CpuStorage::F32(data) => {
+                let mut out = Vec::with_capacity(keep_shape.elem_count());
+
+                for flat in 0..keep_shape.elem_count(){
+                    let index = keep_shape.unravel_index(flat);
+
+                    let mut base = self.layout.start_offset();
+                    for d in 0..self.shape().dims().len(){
+                        base += index[d] * strides[d];
+                    }
+
+                    let mut acc = 0.0;
+                    for t in 0..self.shape().dims()[dim] {
+                        acc += data[base + t * strides[dim]];
+                    }
+                    acc = acc / self.shape().dims()[dim] as f32;
+
+                    out.push(acc);
+                }
+                let mut out_dims: Vec<usize> = keep_dims ;
+                if !keep_dim {
+                    out_dims.remove(dim);
+                }
+                Ok(Tensor::from_vec(out, &out_dims)
+)
             }
         }
     }
@@ -848,5 +893,84 @@ mod tests {
         let d = a.sub(&s).unwrap();
         assert_eq!(d.shape().dims(), &[2, 3]);
         assert_eq!(d.to_vec(), vec![-5.0, -4.0, -3.0, -11.0, -10.0, -9.0]);
+    }
+
+    fn assert_close(actual: &[f32], expected: &[f32]) {
+        assert_eq!(actual.len(), expected.len());
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() < 1e-5, "{a} is not close to {e}");
+        }
+    }
+
+    #[test]
+    fn tensor_exp_sqrt() {
+        let a = Tensor::from_vec(vec![0.0, 1.0, 2.0, -1.0], &[2, 2]);
+        let e = a.exp();
+        assert_eq!(e.shape().dims(), &[2, 2]);
+        assert_close(&e.to_vec(), &[1.0, std::f32::consts::E, 7.389056, 0.36787945]);
+
+        let b = Tensor::from_vec(vec![0.0, 1.0, 4.0, 9.0], &[4]);
+        assert_eq!(b.sqrt().to_vec(), vec![0.0, 1.0, 2.0, 3.0]);
+
+        // works on a non-contiguous view and keeps its logical order
+        let m = Tensor::from_vec(vec![1.0, 4.0, 9.0, 16.0, 25.0, 36.0], &[2, 3]);
+        let t = m.transpose(0, 1).unwrap(); // logical [1,16,4,25,9,36]
+        assert_eq!(t.sqrt().to_vec(), vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0]);
+        assert_eq!(t.sqrt().shape().dims(), &[3, 2]);
+
+        // sqrt of a negative number is NaN (f32 behaviour)
+        assert!(Tensor::from_vec(vec![-1.0], &[1]).sqrt().to_vec()[0].is_nan());
+    }
+
+    #[test]
+    fn tensor_mean_dim() {
+        let a = Tensor::from_vec(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3]);
+
+        let r = a.mean_dim(1, false).unwrap();
+        assert_eq!(r.shape().dims(), &[2]);
+        assert_close(&r.to_vec(), &[2.0, 5.0]);
+
+        let c = a.mean_dim(0, false).unwrap();
+        assert_eq!(c.shape().dims(), &[3]);
+        assert_close(&c.to_vec(), &[2.5, 3.5, 4.5]);
+
+        let k = a.mean_dim(1, true).unwrap();
+        assert_eq!(k.shape().dims(), &[2, 1]);
+
+        // consistent with sum_dim / length of the axis, on a view and in 3-D
+        let t = a.transpose(0, 1).unwrap(); // [3,2]
+        let data: Vec<f32> = (1..=12).map(|x| x as f32).collect();
+        let cube = Tensor::from_vec(data, &[2, 2, 3]);
+        for (tensor, len_by_dim) in [(&t, [3.0f32, 2.0]), (&cube, [2.0, 2.0])] {
+            for dim in 0..2 {
+                let mean = tensor.mean_dim(dim, false).unwrap().to_vec();
+                let sum = tensor.sum_dim(dim, false).unwrap().to_vec();
+                let expected: Vec<f32> = sum.iter().map(|s| s / len_by_dim[dim]).collect();
+                assert_close(&mean, &expected);
+            }
+        }
+
+        assert!(matches!(
+            a.mean_dim(2, false),
+            Err(TensorError::DimOutOfRange { dim: 2, rank: 2 })
+        ));
+    }
+
+    #[test]
+    fn tensor_layer_norm_style() {
+        // (x - mean) / sqrt(var + eps): uses broadcast, mean_dim(keep_dim) and sqrt together
+        let x = Tensor::from_vec(vec![1.0, 2.0, 3.0, 4.0, 6.0, 8.0], &[2, 3]);
+        let mean = x.mean_dim(1, true).unwrap(); // [2,1]
+        let diff = x.sub(&mean).unwrap();
+        let var = diff.mul(&diff).unwrap().mean_dim(1, true).unwrap();
+        let out = diff.div(&var.add_scalar(1e-5).sqrt()).unwrap();
+        assert_eq!(out.shape().dims(), &[2, 3]);
+        // each row now has mean ~0 and variance ~1
+        let row_means = out.mean_dim(1, false).unwrap().to_vec();
+        assert_close(&row_means, &[0.0, 0.0]);
+        let row_vars = out.mul(&out).unwrap().mean_dim(1, false).unwrap().to_vec();
+        for v in row_vars {
+            assert!((v - 1.0).abs() < 1e-3);
+        }
     }
 }
