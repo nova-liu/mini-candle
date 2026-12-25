@@ -34,6 +34,8 @@ pub enum TensorError {
     InvalidDim { dim1: usize, dim2: usize },
     ReshapeMismatch { lhs: Shape, rhs: Shape },
     DimOutOfRange {dim: usize, rank: usize},
+    NotThreeDim,
+    BatchOutOfRange{batch: usize}
 }
 
 #[derive(Debug, Clone)]
@@ -417,9 +419,9 @@ impl Tensor {
             });
         }
 
-        let layout = Layout::contiguous(new_shape);
-
         if self.layout.is_contiguous() {
+            let mut layout = Layout::contiguous(new_shape);
+            layout.offset = self.layout.start_offset();
             Ok(Tensor {
                 storage: Rc::clone(&self.storage),
                 layout: layout,
@@ -432,6 +434,14 @@ impl Tensor {
     }
 
     pub fn sum_dim(&self, dim: usize, keep_dim: bool) -> Result<Tensor,TensorError> {
+        self.reduce_dim(dim, keep_dim, |x,y| x + y, 0.0)
+    }
+
+    pub fn max_dim(&self, dim: usize,keep_dim: bool) -> Result<Tensor, TensorError> {
+        self.reduce_dim(dim, keep_dim, |x,y|x.max(y), f32::NEG_INFINITY)
+    }
+
+    fn reduce_dim(&self, dim: usize, keep_dim: bool, f: impl Fn(f32,f32) -> f32, init: f32) -> Result<Tensor, TensorError>{
         if self.shape().rank() <= dim {
             return Err(TensorError::DimOutOfRange{dim:dim, rank:self.shape().rank()});
         }
@@ -452,9 +462,9 @@ impl Tensor {
                         base += index[d] * strides[d]
                     }
 
-                    let mut acc = 0.0;
+                    let mut acc = init;
                     for t in 0..self.shape().dims()[dim] {
-                        acc += data[base + t * strides[dim]];
+                        acc = f(acc, data[base + t * strides[dim]])
                     }
 
                     out.push(acc);
@@ -507,6 +517,62 @@ impl Tensor {
 )
             }
         }
+    }
+
+    pub fn softmax(&self, dim: usize) -> Result<Tensor, TensorError> {
+        let max = self.max_dim(dim, true)?;
+        let sub = self.sub(&max)?;
+        let exp = sub.exp();
+        let sum = exp.sum_dim(dim, true)?;
+        exp.div(&sum)
+    }
+
+    pub fn batch_matrix(&self, batch: usize) -> Result<Tensor, TensorError> {
+        let dims = self.shape().dims();
+        if dims.len() != 3 {
+            return Err(TensorError::NotThreeDim);
+        }
+        if batch >= dims[0] {
+            return Err(TensorError::BatchOutOfRange { batch });
+        }
+
+        let strides = self.layout.strides();
+        let layout = Layout {
+            shape: Shape::new(&dims[1..]),
+            strides: strides[1..].to_vec(),
+            offset: self.layout.start_offset() + batch * strides[0],
+        };
+        Ok(Tensor {
+            storage: Rc::clone(&self.storage),
+            layout,
+            dtype: self.dtype,
+            device: self.device,
+        })
+    }
+
+    pub fn batch_matmul(&self, other: &Tensor) -> Result<Tensor, TensorError> {
+        let dims_a = self.shape().dims();
+        if dims_a.len() != 3 {
+            return Err(TensorError::NotThreeDim);
+        }
+
+        let dims_b = other.shape().dims();
+        if dims_b.len() != 3 {
+            return Err(TensorError::NotThreeDim);
+        }
+
+        if dims_a[0] != dims_b[0] || dims_a[2] != dims_b[1] {
+            return Err(TensorError::MatmulShapeMismatch { lhs: self.shape().clone(), rhs: other.shape().clone()});
+        }
+
+        let mut data = Vec::new();
+        for batch in 0..dims_a[0] {
+            let a_batch = self.batch_matrix(batch)?;
+            let b_batch = other.batch_matrix(batch)?;
+            let c_batch = a_batch.matmul(&b_batch)?;
+            data.extend(c_batch.to_vec());
+        }
+        Ok(Tensor::from_vec(data, &[dims_a[0], dims_a[1], dims_b[2]]))
     }
 }
 
@@ -895,11 +961,78 @@ mod tests {
         assert_eq!(d.to_vec(), vec![-5.0, -4.0, -3.0, -11.0, -10.0, -9.0]);
     }
 
+    #[test]
+    fn tensor_batch_matmul() {
+        let a = Tensor::from_vec(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], &[2, 2, 2]);
+        let b = Tensor::from_vec(vec![1.0, 0.0, 0.0, 2.0], &[2, 2, 1]);
+
+        let out = a.batch_matmul(&b).unwrap();
+        assert_eq!(out.shape().dims(), &[2, 2, 1]);
+        assert_eq!(out.to_vec(), vec![1.0, 3.0, 12.0, 16.0]);
+    }
+
+    #[test]
+    fn tensor_batch_matmul_shape_mismatch() {
+        let a = Tensor::from_vec(vec![0.0; 2], &[2, 1, 1]);
+        let b = Tensor::from_vec(vec![0.0], &[1, 1, 1]);
+        assert!(matches!(a.batch_matmul(&b), Err(TensorError::MatmulShapeMismatch { .. })));
+
+        let empty_a = Tensor::from_vec(vec![], &[0, 2, 3]);
+        let empty_b = Tensor::from_vec(vec![], &[0, 2, 1]);
+        assert!(matches!(empty_a.batch_matmul(&empty_b), Err(TensorError::MatmulShapeMismatch { .. })));
+    }
+
+    #[test]
+    fn tensor_batch_matrix() {
+        let a = Tensor::from_vec(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], &[2, 2, 2]);
+        let matrix = a.batch_matrix(1).unwrap();
+        assert_eq!(matrix.shape().dims(), &[2, 2]);
+        assert_eq!(matrix.to_vec(), vec![5.0, 6.0, 7.0, 8.0]);
+        assert!(Rc::ptr_eq(&a.storage, &matrix.storage));
+
+        let flat = matrix.reshape(&vec![4]).unwrap();
+        assert_eq!(flat.to_vec(), vec![5.0, 6.0, 7.0, 8.0]);
+        assert!(Rc::ptr_eq(&a.storage, &flat.storage));
+    }
+
+    #[test]
+    fn tensor_batch_matrix_transposed() {
+        let a = Tensor::from_vec(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], &[2, 2, 2]);
+        let transposed = a.transpose(0, 2).unwrap();
+        let matrix = transposed.batch_matrix(1).unwrap();
+        assert_eq!(matrix.to_vec(), vec![2.0, 6.0, 4.0, 8.0]);
+    }
+
+    #[test]
+    fn tensor_max_dim() {
+        let a = Tensor::from_vec(vec![-3.0, -1.0, -2.0, 4.0, 0.0, 2.0], &[2, 3]);
+
+        let reduced = a.max_dim(1, false).unwrap();
+        assert_eq!(reduced.shape().dims(), &[2]);
+        assert_eq!(reduced.to_vec(), vec![-1.0, 4.0]);
+
+        let kept = a.max_dim(1, true).unwrap();
+        assert_eq!(kept.shape().dims(), &[2, 1]);
+        assert_eq!(kept.to_vec(), vec![-1.0, 4.0]);
+    }
+
     fn assert_close(actual: &[f32], expected: &[f32]) {
         assert_eq!(actual.len(), expected.len());
         for (a, e) in actual.iter().zip(expected) {
             assert!((a - e).abs() < 1e-5, "{a} is not close to {e}");
         }
+    }
+
+    #[test]
+    fn tensor_softmax_large_logits() {
+        let a = Tensor::from_vec(vec![1000.0, 1001.0, 1002.0, -1000.0, -1002.0, -1001.0], &[2, 3]);
+        let out = a.softmax(1).unwrap();
+        assert_eq!(out.shape().dims(), &[2, 3]);
+        assert_close(
+            &out.to_vec(),
+            &[0.09003057, 0.24472848, 0.66524094, 0.66524094, 0.09003057, 0.24472848],
+        );
+        assert_close(&out.sum_dim(1, false).unwrap().to_vec(), &[1.0, 1.0]);
     }
 
     #[test]

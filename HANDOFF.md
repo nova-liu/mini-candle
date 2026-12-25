@@ -1,6 +1,6 @@
 # mini-candle learning project: Handoff
 
-Last updated: 2026-12-24
+Last updated: 2026-12-25
 
 ## Goal
 
@@ -16,7 +16,7 @@ Learn Rust and the internals of a tensor / Transformer inference framework by bu
 
 Covered: struct, enum, impl, derive, traits, borrowing and ownership, associated functions, methods, closures, `Option`, `Result`, tests.
 
-### Stage 1: CPU tensor core (in progress, about 80% done)
+### Stage 1: CPU tensor core (complete for the first F32 inference example)
 
 Done:
 
@@ -31,21 +31,19 @@ Done:
   - Elementwise ops `add/mul/sub/div` built on `elementwise` (with broadcasting); scalar ops `add_scalar/mul_scalar` built on `map_elements`
   - `matmul` (2D only): `[m,k] x [k,n] -> [m,n]`, reads through strides so transposed views work
   - `transpose(dim1, dim2)`: O(1) view, swaps dims and strides, shares storage
-  - `reshape(&Vec<usize>)`: shares storage when contiguous, otherwise copies through `to_vec`
-  - `sum_dim(dim, keep_dim)`: reduction along one axis, reads through strides
-- Errors (`TensorError`): `BroadcastMismatch`, `DTypeMismatch`, `DeviceMismatch`, `MatmulShapeMismatch`, `InvalidDim`, `ReshapeMismatch`, `DimOutOfRange`
+  - `reshape(&Vec<usize>)`: shares storage and preserves the offset when contiguous, otherwise copies through `to_vec`
+  - `exp` and `sqrt` reuse `map_elements`
+  - `sum_dim` and `max_dim` share the stride-aware `reduce_dim(dim, keep_dim, f, init)`; `mean_dim` currently has its own loop
+  - `softmax(dim)`: subtracts the maximum, exponentiates, and divides by the sum of exponentials; keeps the reduced axis internally for broadcasting
+  - `batch_matrix(batch)`: takes a 2D view of a 3D tensor by sharing storage, advancing the offset by `batch * strides[0]`, and keeping the last two dimensions and strides
+  - `batch_matmul`: `[b,m,k] x [b,k,n] -> [b,m,n]`; reuses 2D `matmul` on paired views, then appends each result in batch order. No batch broadcasting yet.
+- Errors (`TensorError`): `BroadcastMismatch`, `DTypeMismatch`, `DeviceMismatch`, `MatmulShapeMismatch`, `InvalidDim`, `ReshapeMismatch`, `DimOutOfRange`, `NotThreeDim`, `BatchOutOfRange`
 - Interactive explanations: `docs/algorithms.html` (see "Teaching conventions")
 
-Tests: **25 passing** (`cargo test`):
-`shape_basics`, `dtype_sizes`, `shape_strides`, `layout_contiguous`, `tensor_basics`, `tensor_get`, `tensor_add`, `tensor_mul`, `tensor_sub_div`, `tensor_scalar_ops`, `shape_broadcast`, `tensor_add_broadcast`, `tensor_matmul`, `tensor_matmul_mismatch`, `shape_unravel_index`, `layout_transpose`, `tensor_transpose`, `tensor_transpose_ops`, `layout_is_contiguous`, `tensor_reshape_contiguous`, `tensor_reshape_non_contiguous`, `tensor_reshape_mismatch`, `tensor_sum_dim`, `tensor_sum_dim_3d_and_view`, `tensor_sum_dim_errors_and_broadcast`.
+Tests: **34 passing** (`cargo test`). Recent coverage includes stable softmax with large logits, all-negative maxima, shared-storage and transposed batch views, reshaping a nonzero-offset view, and batched matmul shape errors even when the batch is empty.
 
-Still to do in stage 1:
+Deferred until needed:
 
-- Unary math: `exp`, `sqrt` (reuse `map_elements`)
-- `mean_dim` (= `sum_dim` / `dims[dim]`)
-- `max_dim`, and a shared `reduce_dim(dim, keep_dim, init, f)` that `sum_dim`/`max_dim` both call (same idea as `elementwise` serving `add/mul/sub/div`)
-- `softmax` along an axis (subtract the max, `exp`, divide by the sum)
-- Batched matmul (`[b,m,k] x [b,k,n]`), needed by attention
 - More dtypes (U32, I64, F16); only F32 exists today
 - API polish (see "Known limitations")
 
@@ -61,15 +59,13 @@ Computation graph, `backward()`, gradients for add/mul/matmul, numerical gradien
 
 `Var`/parameters, `Linear`, `LayerNorm`, activations, losses, optimizers (SGD/AdamW); train a small MLP or toy language model and confirm the loss goes down.
 
-### Stage 5: Transformer inference (not started)
+### Stage 5: Transformer inference (attention lesson started; no Rust attention code yet)
 
-Load safetensors, BPE tokenizer, attention, RoPE, KV cache; run a small model, compare against candle or PyTorch, do greedy decoding.
+Target Qwen2.5-0.5B. Start with a tiny attention example using existing CPU F32 ops, then validate one Qwen layer and the complete model against a reference. Backend abstraction, autograd, training, GPU support, and a KV cache are not prerequisites for the first inference milestone.
 
 ### Stage 6: Performance and contribution (optional)
 
 Performance work, a Metal backend, reading candle's benchmarks/issues, maybe a PR to candle.
-
-> Rough estimate: about 25-30% of the way to "runs a small Transformer". Tensor views, broadcasting, matmul, transpose, reshape and reductions work; softmax, batched matmul, autograd and the model are still ahead.
 
 ## Code structure (`src/lib.rs`)
 
@@ -96,11 +92,9 @@ Performance work, a Metal backend, reading candle's benchmarks/issues, maybe a P
 
 ## Next steps
 
-1. Add `exp`/`sqrt` (unary) and `mean_dim`.
-2. Refactor `sum_dim` into a shared `reduce_dim`, then add `max_dim`.
-3. Add `softmax`.
-4. Batched matmul.
-5. Then stage 2 (backend abstraction), stage 3 (autograd), and so on.
+1. Implement the unmasked one-query attention example from tab 16. Use `Q = [[[1, 0]]]`, `K = [[[1, 0], [0, 1]]]`, and `V = [[[10], [20]]]`. Transpose K's last two axes, compute `Q.batch_matmul(&K_transposed)`, scale by `1 / sqrt(2)`, apply softmax on axis 2, and multiply the weights by V. Verify shape `[1, 1, 1]` and output near `13.3024`.
+2. Build one Qwen2.5 layer: Q/K/V projections, RoPE, grouped-query attention, causal masking, RMSNorm, residual connections, and a SwiGLU feed-forward block. Compare its output against a reference with the same input and weights.
+3. Load the model configuration, safetensors weights, and tokenizer. Wire up embeddings, the layer stack, final normalization, and the output projection. Compare the first generated token for a fixed prompt, then try several greedy decoding steps.
 
 ## Common commands
 
@@ -127,7 +121,7 @@ cargo fmt          # only if the user agrees
   - All animations live in one file, `docs/algorithms.html`, one tab per method. Do not create separate HTML files.
   - Show the **complete source** of the method being explained (with line numbers), highlight the lines executed in each step (highlight numbers match the displayed numbers, 1-based), and show variable values and a picture next to it.
   - Each tab starts with an Input / Output / Core idea section (`Dn.intro`), then the line-by-line execution.
-  - The animation's source must match the user's version in `src/lib.rs` **line by line** (the user's code wins over any reference implementation). When the user changes the code, update the animation.
+  - The animation's Rust source must match the user's version in `src/lib.rs` **line by line**. Label any conceptual preview or reference code explicitly, and replace it with the user's implementation when turning the preview into a Rust walkthrough.
   - Highlight only lines that really execute in that step: never a lone `}`, never a branch that is not taken; loops show their `for` header; an if/else highlights only the branch taken. Re-check mechanically after every change (line numbers in range, no meaningless lines, source identical to `lib.rs`).
   - Provide interactive controls (sliders, toggles) where useful, and include counter-examples (out of range, shape mismatch, ...).
-  - Covered so far (12): `Shape::strides`, `Layout::index_to_offset`, `Shape::broadcast_shape`, `Layout::broadcast_strides`, `Tensor::elementwise`, `Shape::unravel_index`, `Tensor::matmul`, `Layout::transpose`, `Tensor::to_vec`, `Layout::is_contiguous`, `Tensor::reshape`, `Tensor::sum_dim`.
+  - The page has 16 tabs. Tab 13 is reference `reduce_dim` code, tab 14 matches `softmax`, and tabs 15 and 16 use pseudocode for batched matmul and one-query attention. Older `reshape` and `sum_dim` walkthroughs predate the offset fix and reduction refactor, respectively.

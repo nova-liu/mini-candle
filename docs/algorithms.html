@@ -786,8 +786,123 @@ D13.intro = () => `<div class="note"><b>Input</b>: a tensor, an axis <code>dim</
     '<div class="note">Counter-example: this input has only axis 0. Asking for axis 1 returns <code>DimOutOfRange</code> before reading data.</div>' });
 }
 
+/* ================= 14. Tensor::softmax ================= */
+const D14 = { name: '14. Tensor::softmax', code: [
+'pub fn softmax(&self, dim: usize) -> Result<Tensor, TensorError> {',
+'    let max = self.max_dim(dim, true)?;',
+'    let sub = self.sub(&max)?;',
+'    let exp = sub.exp();',
+'    let sum = exp.sum_dim(dim, true)?;',
+'    exp.div(&sum)',
+'}'], steps: [] };
+D14.intro = () => `<div class="note"><b>Input</b>: a tensor of finite scores and an axis <code>dim</code>.<br>
+  <b>Output</b>: a tensor of the same shape, with weights that sum to 1 in each group along that axis.<br>
+  <b>Core idea</b>: subtract each group's maximum before exponentiating, then divide by the sum of the exponentials. Keeping the reduced axis lets both reductions broadcast back to the input shape.</div>`;
+{
+  const input = [[1000, 1001, 1002], [-1000, -1002, -1001]];
+  const max = input.map(row => Math.max(...row));
+  const sub = input.map((row, i) => row.map(x => x - max[i]));
+  const exp = sub.map(row => row.map(Math.exp));
+  const sum = exp.map(row => row.reduce((acc, x) => acc + x, 0));
+  const out = exp.map((row, i) => row.map(x => x / sum[i]));
+  const matrix = (label, rows) => rows.map((row, i) => cells(
+    row.map(x => Number(x.toFixed(5))), { [row.indexOf(Math.max(...row))]: 'hi' }, `${label} row ${i}`
+  )).join('');
+  const note = text => `<div class="note">${text}</div>`;
+  D14.steps.push(
+    { lines: [2], viz: matrix('self', input) + matrix('max', max.map(x => [x])) + vars({ dim: 1, 'max shape': '[2, 1]' }) +
+      note('Reduce across columns. Each row gets its own maximum; keep the column axis with length 1.') },
+    { lines: [3], viz: matrix('sub', sub) + vars({ 'sub shape': '[2, 3]' }) +
+      note('Broadcast each maximum across its own row. Now each row has a largest value of 0.') },
+    { lines: [4], viz: matrix('exp', exp) +
+      note('Exponentiate the shifted scores. The largest exponential in each row is 1, so large positive input scores do not cause overflow here.') },
+    { lines: [5], viz: matrix('exp', exp) + matrix('sum', sum.map(x => [x])) + vars({ 'sum shape': '[2, 1]' }) +
+      note('Sum the exponentials, not the raw scores. Keep the column axis for the next broadcast.') },
+    { lines: [6], viz: matrix('out', out) + vars({ 'out shape': '[2, 3]' }) +
+      note('Divide each row by its own sum. Each row sums to 1 up to floating-point rounding.') },
+    { lines: [2], viz: matrix('self', input) + vars({ dim: 2, rank: 2, result: 'DimOutOfRange' }) +
+      note('An invalid axis returns an error at the first reduction. The question mark propagates it; no subtraction or exponentiation runs.') },
+  );
+}
+
+/* ================= 15. Batched matmul ================= */
+const D15 = { name: '15. Batched matmul', code: [
+'for each batch b:',
+'    pick A[b] and B[b]',
+'    for each output row i and column j:',
+'        multiply row i and column j element by element',
+'        add those products to get C[b, i, j]',
+'return all output matrices stacked in batch order',
+], steps: [] };
+D15.intro = () => `<div class="note"><b>Input</b>: two stacks of matrices, A [batch, rows, shared] and B [batch, shared, columns].<br>
+  <b>Output</b>: one matrix per pair, stacked as C [batch, rows, columns].<br>
+  <b>Core idea</b>: pair matrices with the same batch number, then do ordinary matrix multiplication within each pair. The batch axis selects a pair; it is never part of a dot product.<br>
+  The numbered lines below are pseudocode, not a Rust implementation.</div>`;
+{
+  const A = [[[1, 2], [3, 4]], [[5, 6], [7, 8]]];
+  const B = [[[1], [0]], [[0], [2]]];
+  const C = A.map(matrix => matrix.map(() => ['-']));
+  const picture = (activeBatch = -1, activeRow = -1) => A.map((matrix, b) => {
+    const active = b === activeBatch;
+    return `<div class="note"><b${active ? ' class="a"' : ''}>Batch ${b}${active ? ' (selected)' : ''}</b>` +
+      matrix.map((row, i) => cells(row, active && i === activeRow ? { 0: 'hi', 1: 'hi' } : {}, `A[${b}] row ${i}`)).join('') +
+      cells(B[b].map(row => row[0]), active && activeRow >= 0 ? { 0: 'hi2', 1: 'hi2' } : {}, `B[${b}] column 0`) +
+      cells(C[b].map(row => row[0]), {}, `C[${b}] column 0`) + '</div>';
+  }).join('');
+  const add = (lines, viz, text) => D15.steps.push({ lines, viz: viz + `<div class="note">${text}</div>` });
+
+  add([], picture() + vars({ 'A shape': '[2, 2, 2]', 'B shape': '[2, 2, 1]' }),
+    'Think of these as two separate multiplication worksheets. A has two 2-by-2 matrices; B has two 2-by-1 matrices.');
+  A.forEach((matrix, b) => {
+    add([1, 2], picture(b) + vars({ b }),
+      `Pick A[${b}] and B[${b}]. The matrices from the other batch do not enter this multiplication.`);
+    matrix.forEach((row, i) => {
+      const col = B[b].map(row => row[0]);
+      const products = row.map((x, k) => x * col[k]);
+      add([3, 4], picture(b, i) + vars({ b, i, j: 0, products: row.map((x, k) => `${x} &times; ${col[k]} = ${products[k]}`).join(', ') }),
+        `Match the orange row to the teal column, position by position. Only the two values from this batch contribute to each product.`);
+      C[b][i][0] = products.reduce((acc, x) => acc + x, 0);
+      add([5], picture(b, i) + vars({ b, i, j: 0, sum: `${products.join(' + ')} = ${C[b][i][0]}` }),
+        `Write the dot product in C[${b}, ${i}, 0].`);
+    });
+  });
+  add([6], picture() + vars({ 'C shape': '[2, 2, 1]', 'C flat': `[${C.flat(2).join(', ')}]` }),
+    'Stack the two outputs in batch order. There are two result matrices, each with two rows and one column.');
+  add([], vars({ 'A shape': '[2, 2, 2]', 'B shape': '[1, 2, 1]' }),
+    'Counter-example: A has two batches but B has only one. Without batch broadcasting, A[1] has no partner, so reject these shapes.');
+}
+
+/* ================= 16. Scaled dot-product attention ================= */
+const D16 = { name: '16. Attention (one query)', code: [
+'scores = Q x transpose(K)',
+'scaled = scores / sqrt(key width)',
+'weights = softmax(scaled along the keys)',
+'output = weights x V',
+], steps: [] };
+D16.intro = () => `<div class="note"><b>Input</b>: one query Q, two keys K, and one value V per key.<br>
+  <b>Output</b>: one weighted mixture of the two values.<br>
+  <b>Core idea</b>: compare Q with each key to decide how much of its corresponding value to read. This is an unmasked example; the numbered lines are pseudocode.</div>`;
+{
+  const query = [1, 0], keys = [[1, 0], [0, 1]], values = [10, 20];
+  const scores = keys.map(key => query.reduce((acc, q, i) => acc + q * key[i], 0));
+  const scaled = scores.map(x => x / Math.sqrt(query.length));
+  const exps = scaled.map(x => Math.exp(x - Math.max(...scaled)));
+  const total = exps.reduce((acc, x) => acc + x, 0);
+  const weights = exps.map(x => x / total);
+  const parts = weights.map((w, i) => w * values[i]);
+  const output = parts.reduce((acc, x) => acc + x, 0);
+  const row = (label, data) => cells(data.map(x => Number(x.toFixed(4))), {}, label);
+  const input = row('Query', query) + keys.map((key, i) => row(`Key ${i}`, key)).join('') + row('Values', values);
+  const add = (lines, viz, text) => D16.steps.push({ lines, viz: viz + `<div class="note">${text}</div>` });
+  add([], input, 'Keys serve as labels for matching. Values are the content we will actually combine.');
+  add([1], input + row('Scores', scores), 'The query matches key 0 better: the two dot products are 1 and 0. Transposing K lets matrix multiplication compute both scores at once.');
+  add([2], row('Scores', scores) + row('Scaled scores', scaled) + vars({ 'key width': query.length }), 'Divide by the square root of the key width so the scores do not typically grow with wider keys.');
+  add([3], row('Scaled scores', scaled) + row('Weights', weights), 'Softmax turns the scores into two weights that add up to 1. The better-matching key gets the larger weight.');
+  add([4], row('Weights', weights) + row('Values', values) + row('Contributions', parts) + row('Output', [output]), 'Multiply each value by its own weight, then add. The output is closer to 10 than to 20.');
+}
+
 /* ================= framework ================= */
-const demos = [D1, D2, D3, D4, D5, D6, D7, D8, D9, D10, D11, D12, D13];
+const demos = [D1, D2, D3, D4, D5, D6, D7, D8, D9, D10, D11, D12, D13, D14, D15, D16];
 let cur = 0, step = 0, timer = null;
 
 function draw() {
